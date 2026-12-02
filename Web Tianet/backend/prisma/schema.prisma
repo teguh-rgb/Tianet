@@ -1,0 +1,161 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum KondisiBarang {
+  BARU
+  SECOND
+  KANIBALAN
+  RUSAK
+}
+
+model Pengguna {
+  id            String   @id @default(cuid())
+  nama          String
+  username      String   @unique
+  kataSandiHash String
+  aktif         Boolean  @default(true)
+  dibuatPada    DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada    DateTime @updatedAt @db.Timestamptz(3)
+
+  peran         PenggunaPeran[]
+  logAktivitas  LogAktivitas[]
+
+  @@index([aktif])
+}
+
+model Peran {
+  id         String   @id @default(cuid())
+  kode       String   @unique
+  nama       String   @unique
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  pengguna PenggunaPeran[]
+}
+
+model PenggunaPeran {
+  penggunaId String
+  peranId    String
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  pengguna Pengguna @relation(fields: [penggunaId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  peran    Peran    @relation(fields: [peranId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@id([penggunaId, peranId])
+  @@index([peranId])
+}
+
+model Pelanggan {
+  id         String   @id @default(cuid())
+  nama       String
+  noWa       String
+  alamat     String?
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([nama])
+  @@index([noWa])
+}
+
+model Supplier {
+  id         String   @id @default(cuid())
+  nama       String
+  kontak     String
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([nama])
+}
+
+model Kategori {
+  id         String   @id @default(cuid())
+  nama       String   @unique
+  aktif      Boolean  @default(true)
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  barang Barang[]
+}
+
+model Merek {
+  id         String   @id @default(cuid())
+  nama       String   @unique
+  aktif      Boolean  @default(true)
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  barang Barang[]
+}
+
+model Lokasi {
+  id         String   @id @default(cuid())
+  nama       String   @unique
+  aktif      Boolean  @default(true)
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  barang Barang[]
+}
+
+model Satuan {
+  id         String   @id @default(cuid())
+  nama       String   @unique
+  aktif      Boolean  @default(true)
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  barang Barang[]
+}
+
+model Barang {
+  id           String        @id @default(cuid())
+  kategoriId   String
+  merekId      String
+  seri         String
+  kondisi      KondisiBarang
+  satuanId     String
+  lokasiId     String
+  status       String // TBD: arti dan pilihan nilai status barang perlu dikonfirmasi.
+  spesifikasi  String?
+  hargaModal   Decimal?      @db.Decimal(14, 2) // TBD: tentukan sumber dan waktu pencatatan harga modal.
+  hargaJual    Decimal       @db.Decimal(14, 2)
+  stok         Decimal       @default(0) @db.Decimal(14, 3)
+  dibuatPada   DateTime      @default(now()) @db.Timestamptz(3)
+  diubahPada   DateTime      @updatedAt @db.Timestamptz(3)
+
+  kategori Kategori @relation(fields: [kategoriId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  merek    Merek    @relation(fields: [merekId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  satuan   Satuan   @relation(fields: [satuanId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  lokasi   Lokasi   @relation(fields: [lokasiId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([kategoriId])
+  @@index([merekId])
+  @@index([satuanId])
+  @@index([lokasiId])
+  @@index([seri])
+  @@index([status])
+}
+
+model LogAktivitas {
+  id            String   @id @default(cuid())
+  waktu         DateTime @default(now()) @db.Timestamptz(3)
+  penggunaId    String
+  aksi          String
+  entitas       String
+  entitasId     String
+  dataSebelum   Json?
+  dataSesudah   Json?
+
+  pengguna Pengguna @relation(fields: [penggunaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([penggunaId, waktu])
+  @@index([entitas, entitasId])
+  @@index([waktu])
+}
