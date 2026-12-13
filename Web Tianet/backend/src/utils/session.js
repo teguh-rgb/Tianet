@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken');
 
-const SESSION_COOKIE_NAME = 'tianet_session';
+const SESSION_COOKIE_NAME = 'sesi';
 const SESSION_DURATION_SECONDS = 8 * 60 * 60;
 
 function getJwtSecret() {
@@ -23,10 +23,17 @@ function verifySessionToken(token) {
 }
 
 function cookieOptions() {
+  const production = process.env.NODE_ENV === 'production';
+  const configuredSameSite = (process.env.COOKIE_SAMESITE || '').toLowerCase();
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
+    secure: process.env.COOKIE_SECURE === 'true'
+      || (process.env.COOKIE_SECURE === undefined && production),
+    sameSite: ['lax', 'strict', 'none'].includes(configuredSameSite)
+      ? configuredSameSite
+      : production
+        ? 'none'
+        : 'lax',
     path: '/',
   };
 }

@@ -8,6 +8,8 @@ Kerangka repository untuk pengembangan Tianet.
 - `frontend/` — kode aplikasi frontend
 - `docs/` — dokumentasi proyek
 
+Lihat [ringkasan proyek dan status pengerjaan](docs/RINGKASAN_PROYEK.md) untuk gambaran cakupan, fitur yang sudah tersedia, cara menjalankan, serta pekerjaan dan keputusan yang masih terbuka.
+
 ## Alur branch
 
 - `main` — versi stabil

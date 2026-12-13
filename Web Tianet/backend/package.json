@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "test": "vitest run",
+    "test": "vitest run --exclude test/integration.test.mjs",
+    "test:integrasi": "node scripts/test-integrasi.mjs",
     "typecheck": "tsc --noEmit",
     "db:seed": "prisma db seed"
   },

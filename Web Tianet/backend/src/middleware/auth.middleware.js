@@ -32,9 +32,7 @@ async function loadUserFromSession(request) {
       aktif: true,
       peran: {
         select: {
-          peran: {
-            select: { kode: true, nama: true },
-          },
+          peran: { select: { id: true, kode: true, nama: true } },
         },
       },
     },
@@ -46,14 +44,16 @@ async function loadUserFromSession(request) {
     id: user.id,
     nama: user.nama,
     username: user.username,
-    peran: user.peran.map((assignment) => assignment.peran),
+    aktif: user.aktif,
+    peran: user.peran.map((assignment) => assignment.peran.kode),
+    peranDetail: user.peran.map((assignment) => assignment.peran),
   };
 }
 
 async function authenticate(request, response, next) {
   const user = await loadUserFromSession(request);
   if (!user) {
-    return response.status(401).json({ error: 'Autentikasi diperlukan.' });
+    return response.status(401).json({ pesan: 'Autentikasi diperlukan.' });
   }
 
   request.user = user;
@@ -65,19 +65,24 @@ async function optionalAuthenticate(request, response, next) {
   return next();
 }
 
-function requireRoles(...allowedRoles) {
+function requireRole(...allowedRoles) {
   return function authorizeRole(request, response, next) {
     if (!request.user) {
-      return response.status(401).json({ error: 'Autentikasi diperlukan.' });
+      return response.status(401).json({ pesan: 'Autentikasi diperlukan.' });
     }
 
-    const hasRole = request.user.peran.some((role) => allowedRoles.includes(role.kode));
+    const hasRole = request.user.peran.some((role) => allowedRoles.includes(role));
     if (!hasRole) {
-      return response.status(403).json({ error: 'Akses ditolak.' });
+      return response.status(403).json({ pesan: 'Anda tidak berhak mengakses fitur ini.' });
     }
 
     return next();
   };
 }
 
-module.exports = { authenticate, optionalAuthenticate, requireRoles };
+module.exports = {
+  authenticate,
+  optionalAuthenticate,
+  requireRole,
+  requireRoles: requireRole,
+};

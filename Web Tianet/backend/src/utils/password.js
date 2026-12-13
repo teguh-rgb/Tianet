@@ -1,15 +1,15 @@
 const bcrypt = require('bcrypt');
+const { z } = require('zod');
 
 const BCRYPT_ROUNDS = 12;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_BCRYPT_BYTES = 72;
+const passwordSchema = z.string()
+  .min(MIN_PASSWORD_LENGTH)
+  .refine((password) => Buffer.byteLength(password, 'utf8') <= MAX_BCRYPT_BYTES);
 
 function isValidPassword(password) {
-  return (
-    typeof password === 'string'
-    && password.length >= MIN_PASSWORD_LENGTH
-    && Buffer.byteLength(password, 'utf8') <= MAX_BCRYPT_BYTES
-  );
+  return passwordSchema.safeParse(password).success;
 }
 
 async function hashPassword(password) {
@@ -32,4 +32,4 @@ async function verifyPassword(password, passwordHash) {
   return bcrypt.compare(password, passwordHash);
 }
 
-module.exports = { isValidPassword, hashPassword, verifyPassword };
+module.exports = { passwordSchema, isValidPassword, hashPassword, verifyPassword };

@@ -29,6 +29,10 @@ const categoryNames = ["Laptop", "Komponen", "Aksesori"];
 const brandNames = ["ASUS", "Lenovo", "HP"];
 const locationNames = ["Gudang Utama", "Etalase"];
 const unitNames = ["unit", "meter"];
+const demoAccountsEnabled =
+  process.env.SEED_DEMO_ACCOUNTS !== "false"
+  && process.env.NODE_ENV !== "production";
+const demoPassword = process.env.SEED_DEMO_PASSWORD || "Tianet123!";
 
 async function seedNames(
   upsert: (name: string) => Promise<unknown>,
@@ -91,6 +95,63 @@ async function main() {
       peranId: approverRole.id,
     },
   });
+
+  if (demoAccountsEnabled) {
+    const demoAccounts = [
+      {
+        nama: "Admin Uji",
+        username: process.env.SEED_ADMIN_USERNAME || "admin",
+        password: process.env.SEED_ADMIN_PASSWORD || demoPassword,
+        kode: "ADMIN",
+      },
+      {
+        nama: "Kasir Uji",
+        username: process.env.SEED_KASIR_USERNAME || "kasir",
+        password: process.env.SEED_KASIR_PASSWORD || demoPassword,
+        kode: "KASIR",
+      },
+      {
+        nama: "Teknisi Uji",
+        username: process.env.SEED_TEKNISI_USERNAME || "teknisi",
+        password: process.env.SEED_TEKNISI_PASSWORD || demoPassword,
+        kode: "TEKNISI",
+      },
+    ];
+
+    for (const account of demoAccounts) {
+      const role = await prisma.peran.findUniqueOrThrow({
+        where: { kode: account.kode },
+      });
+      const passwordHash = await hashPassword(account.password);
+      const user = await prisma.pengguna.upsert({
+        where: { username: account.username },
+        update: {
+          nama: account.nama,
+          aktif: true,
+          kataSandiHash: passwordHash,
+        },
+        create: {
+          nama: account.nama,
+          username: account.username,
+          aktif: true,
+          kataSandiHash: passwordHash,
+        },
+      });
+      await prisma.penggunaPeran.upsert({
+        where: {
+          penggunaId_peranId: {
+            penggunaId: user.id,
+            peranId: role.id,
+          },
+        },
+        update: {},
+        create: {
+          penggunaId: user.id,
+          peranId: role.id,
+        },
+      });
+    }
+  }
 }
 
 main()

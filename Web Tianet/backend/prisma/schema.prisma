@@ -14,6 +14,15 @@ enum KondisiBarang {
   RUSAK
 }
 
+enum AlasanStok {
+  BARANG_MASUK
+  PENJUALAN
+  SERVIS
+  GARANSI
+  DIPAKAI_INTERNAL
+  RUSAK
+}
+
 model Pengguna {
   id            String   @id @default(cuid())
   nama          String
@@ -23,8 +32,10 @@ model Pengguna {
   dibuatPada    DateTime @default(now()) @db.Timestamptz(3)
   diubahPada    DateTime @updatedAt @db.Timestamptz(3)
 
-  peran         PenggunaPeran[]
-  logAktivitas  LogAktivitas[]
+  peran              PenggunaPeran[]
+  logAktivitas       LogAktivitas[]
+  barangMasukDicatat BarangMasuk[]    @relation("BarangMasukDicatatOleh")
+  pergerakanStok     PergerakanStok[]
 
   @@index([aktif])
 }
@@ -71,6 +82,8 @@ model Supplier {
   dibuatPada DateTime @default(now()) @db.Timestamptz(3)
   diubahPada DateTime @updatedAt @db.Timestamptz(3)
 
+  barangMasuk BarangMasuk[]
+
   @@index([nama])
 }
 
@@ -115,25 +128,27 @@ model Satuan {
 }
 
 model Barang {
-  id           String        @id @default(cuid())
-  kategoriId   String
-  merekId      String
-  seri         String
-  kondisi      KondisiBarang
-  satuanId     String
-  lokasiId     String
-  status       String // TBD: arti dan pilihan nilai status barang perlu dikonfirmasi.
-  spesifikasi  String?
-  hargaModal   Decimal?      @db.Decimal(14, 2) // TBD: tentukan sumber dan waktu pencatatan harga modal.
-  hargaJual    Decimal       @db.Decimal(14, 2)
-  stok         Decimal       @default(0) @db.Decimal(14, 3)
-  dibuatPada   DateTime      @default(now()) @db.Timestamptz(3)
-  diubahPada   DateTime      @updatedAt @db.Timestamptz(3)
+  id          String        @id @default(cuid())
+  kategoriId  String
+  merekId     String
+  seri        String
+  kondisi     KondisiBarang
+  satuanId    String
+  lokasiId    String
+  status      String // TBD: arti dan pilihan nilai status barang perlu dikonfirmasi.
+  spesifikasi String?
+  hargaModal  Decimal?      @db.Decimal(14, 2) // TBD: tentukan sumber dan waktu pencatatan harga modal.
+  hargaJual   Decimal       @db.Decimal(14, 2)
+  stok        Decimal       @default(0) @db.Decimal(14, 3)
+  dibuatPada  DateTime      @default(now()) @db.Timestamptz(3)
+  diubahPada  DateTime      @updatedAt @db.Timestamptz(3)
 
-  kategori Kategori @relation(fields: [kategoriId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  merek    Merek    @relation(fields: [merekId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  satuan   Satuan   @relation(fields: [satuanId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  lokasi   Lokasi   @relation(fields: [lokasiId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  kategori       Kategori         @relation(fields: [kategoriId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  merek          Merek            @relation(fields: [merekId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  satuan         Satuan           @relation(fields: [satuanId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  lokasi         Lokasi           @relation(fields: [lokasiId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  barangMasuk    BarangMasuk[]
+  pergerakanStok PergerakanStok[]
 
   @@index([kategoriId])
   @@index([merekId])
@@ -144,18 +159,63 @@ model Barang {
 }
 
 model LogAktivitas {
-  id            String   @id @default(cuid())
-  waktu         DateTime @default(now()) @db.Timestamptz(3)
-  penggunaId    String
-  aksi          String
-  entitas       String
-  entitasId     String
-  dataSebelum   Json?
-  dataSesudah   Json?
+  id          String   @id @default(cuid())
+  waktu       DateTime @default(now()) @db.Timestamptz(3)
+  penggunaId  String
+  aksi        String
+  entitas     String
+  entitasId   String
+  dataSebelum Json?
+  dataSesudah Json?
 
   pengguna Pengguna @relation(fields: [penggunaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@index([penggunaId, waktu])
   @@index([entitas, entitasId])
   @@index([waktu])
+}
+
+model BarangMasuk {
+  id               String   @id @default(cuid())
+  supplierId       String
+  barangId         String
+  hutangId         String?
+  dicatatOlehId    String
+  tanggal          DateTime @db.Timestamptz(3)
+  noFakturSupplier String
+  jumlah           Decimal  @db.Decimal(12, 3)
+  hargaModal       Decimal  @db.Decimal(15, 2)
+  dibuatPada       DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada       DateTime @updatedAt @db.Timestamptz(3)
+
+  supplier    Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  barang      Barang   @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  dicatatOleh Pengguna @relation("BarangMasukDicatatOleh", fields: [dicatatOlehId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([supplierId])
+  @@index([barangId])
+  @@index([tanggal])
+  @@index([dicatatOlehId])
+}
+
+model PergerakanStok {
+  id            String     @id @default(cuid())
+  barangId      String
+  penggunaId    String
+  tanggal       DateTime   @db.Timestamptz(3)
+  jumlah        Decimal    @db.Decimal(12, 3)
+  alasan        AlasanStok
+  referensiTipe String
+  referensiId   String
+  dibuatPada    DateTime   @default(now()) @db.Timestamptz(3)
+  diubahPada    DateTime   @updatedAt @db.Timestamptz(3)
+
+  barang   Barang   @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  pengguna Pengguna @relation(fields: [penggunaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([barangId])
+  @@index([penggunaId])
+  @@index([tanggal])
+  @@index([alasan])
+  @@index([referensiTipe, referensiId])
 }

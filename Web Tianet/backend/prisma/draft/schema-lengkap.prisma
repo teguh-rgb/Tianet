@@ -1,0 +1,625 @@
+// Draf gabungan ERD; bukan schema aktif dan belum untuk migrasi.
+generator client {
+  provider = "prisma-client"
+  output   = "../../src/generated/prisma-draft"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum KondisiBarang {
+  BARU
+  SECOND
+  KANIBALAN
+  RUSAK
+}
+
+enum AlasanStok {
+  BARANG_MASUK
+  PENJUALAN
+  SERVIS
+  GARANSI
+  DIPAKAI_INTERNAL
+  RUSAK
+}
+
+enum MetodeBayar {
+  TUNAI
+  TRANSFER
+  QRIS
+}
+
+enum StatusPenjualan {
+  SELESAI
+  BATAL
+}
+
+enum StatusServis {
+  DITERIMA
+  DIAGNOSIS
+}
+
+enum JenisRincian {
+  JASA
+  SPAREPART
+}
+
+enum StatusPermintaan {
+  DIAJUKAN
+}
+
+enum KategoriPengeluaran {
+  OPERASIONAL
+  PEMBAYARAN_VENDOR
+}
+
+enum StatusPengajuan {
+  MENUNGGU
+}
+
+enum StatusRetur {
+  DI_TOKO
+  DIKIRIM
+  DIGANTI_SUPPLIER
+}
+
+model Pengguna {
+  id            String   @id @default(cuid())
+  nama          String
+  username      String   @unique
+  kataSandiHash String
+  aktif         Boolean  @default(true)
+  dibuatPada    DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada    DateTime @updatedAt @db.Timestamptz(3)
+
+  peran                        PenggunaPeran[]
+  logAktivitas                 LogAktivitas[]
+  barangMasukDicatat           BarangMasukS2[]         @relation("BarangMasukDicatatOleh")
+  pergerakanStok               PergerakanStokS2[]      @relation("PergerakanStokPengguna")
+  penjualanKasir               PenjualanS2[]           @relation("PenjualanKasir")
+  servisTeknisi                ServisS4[]              @relation("ServisTeknisi")
+  servisDiterima               ServisS4[]              @relation("ServisDiterimaOleh")
+  riwayatStatusServis          RiwayatStatusServisS4[] @relation("RiwayatStatusServisPengguna")
+  permintaanSparepartPeminta   PermintaanSparepartS4[] @relation("PermintaanSparepartPeminta")
+  permintaanSparepartPenyetuju PermintaanSparepartS4[] @relation("PermintaanSparepartPenyetuju")
+  kasirHarianDibuka            KasirHarianS5[]         @relation("KasirHarianDibukaOleh")
+  pengeluaranDisetujui         PengeluaranS5[]         @relation("PengeluaranPenyetuju")
+  pengajuanHapusDiajukan       PengajuanHapusS5[]      @relation("PengajuanHapusPengaju")
+  pengajuanHapusDisetujui      PengajuanHapusS5[]      @relation("PengajuanHapusPenyetuju")
+  stockOpnameDisetujui         StockOpnameS6[]         @relation("StockOpnamePenyetuju")
+  pembayaranDicatat            PembayaranS2[]          @relation("PembayaranDicatatOleh")
+
+  @@index([aktif])
+}
+
+model Peran {
+  id         String   @id @default(cuid())
+  kode       String   @unique
+  nama       String   @unique
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  pengguna PenggunaPeran[]
+}
+
+model PenggunaPeran {
+  penggunaId String
+  peranId    String
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  pengguna Pengguna @relation(fields: [penggunaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  peran    Peran    @relation(fields: [peranId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@id([penggunaId, peranId])
+  @@index([peranId])
+}
+
+model Pelanggan {
+  id         String   @id @default(cuid())
+  nama       String
+  noWa       String
+  alamat     String?
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  penjualan PenjualanS2[]
+  servis    ServisS4[]
+
+  @@index([nama])
+  @@index([noWa])
+}
+
+model Supplier {
+  id         String   @id @default(cuid())
+  nama       String
+  kontak     String
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  barangMasuk BarangMasukS2[]
+  hutang      HutangS5[]
+
+  @@index([nama])
+}
+
+model Kategori {
+  id         String   @id @default(cuid())
+  nama       String   @unique
+  aktif      Boolean  @default(true)
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  barang Barang[]
+}
+
+model Merek {
+  id         String   @id @default(cuid())
+  nama       String   @unique
+  aktif      Boolean  @default(true)
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  barang Barang[]
+}
+
+model Lokasi {
+  id         String   @id @default(cuid())
+  nama       String   @unique
+  aktif      Boolean  @default(true)
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  barang Barang[]
+}
+
+model Satuan {
+  id         String   @id @default(cuid())
+  nama       String   @unique
+  aktif      Boolean  @default(true)
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  barang Barang[]
+}
+
+model Barang {
+  id           String        @id @default(cuid())
+  kategoriId   String
+  merekId      String
+  seri         String
+  kondisi      KondisiBarang
+  satuanId     String
+  lokasiId     String
+  status       String // TBD: arti dan pilihan nilai status barang perlu dikonfirmasi.
+  spesifikasi  String?
+  hargaModal   Decimal?      @db.Decimal(14, 2) // Presisi Sprint 1 dipertahankan.
+  hargaJual    Decimal       @db.Decimal(14, 2)
+  stok         Decimal       @default(0) @db.Decimal(14, 3)
+  garansiBulan Int? // Kolom direncanakan untuk migrasi Sprint 3.
+  stokMinimum  Decimal?      @db.Decimal(12, 3) // Kolom direncanakan untuk migrasi Sprint 6.
+  dibuatPada   DateTime      @default(now()) @db.Timestamptz(3)
+  diubahPada   DateTime      @updatedAt @db.Timestamptz(3)
+
+  kategori            Kategori                @relation(fields: [kategoriId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  merek               Merek                   @relation(fields: [merekId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  satuan              Satuan                  @relation(fields: [satuanId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  lokasi              Lokasi                  @relation(fields: [lokasiId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  barangMasuk         BarangMasukS2[]
+  pergerakanStok      PergerakanStokS2[]
+  detailPenjualan     DetailPenjualanS2[]
+  rincianServis       RincianServisS4[]
+  permintaanSparepart PermintaanSparepartS4[]
+  returAsal           ReturGaransiS6[]        @relation("BarangReturAsal")
+  returPengganti      ReturGaransiS6[]        @relation("BarangReturPengganti")
+  stockOpname         StockOpnameS6[]
+  partKanibalan       PartKanibalanS7[]
+
+  @@index([kategoriId])
+  @@index([merekId])
+  @@index([satuanId])
+  @@index([lokasiId])
+  @@index([seri])
+  @@index([status])
+}
+
+model LogAktivitas {
+  id          String   @id @default(cuid())
+  waktu       DateTime @default(now()) @db.Timestamptz(3)
+  penggunaId  String
+  aksi        String
+  entitas     String
+  entitasId   String
+  dataSebelum Json?
+  dataSesudah Json?
+
+  pengguna Pengguna @relation(fields: [penggunaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([penggunaId, waktu])
+  @@index([entitas, entitasId])
+  @@index([waktu])
+}
+
+model BarangMasukS2 {
+  id               String   @id @default(cuid())
+  supplierId       String
+  barangId         String
+  hutangId         String?
+  dicatatOlehId    String
+  tanggal          DateTime @db.Timestamptz(3)
+  noFakturSupplier String
+  jumlah           Decimal  @db.Decimal(12, 3)
+  hargaModal       Decimal  @db.Decimal(15, 2)
+  dibuatPada       DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada       DateTime @updatedAt @db.Timestamptz(3)
+
+  supplier    Supplier  @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  barang      Barang    @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  hutang      HutangS5? @relation(fields: [hutangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  dicatatOleh Pengguna  @relation("BarangMasukDicatatOleh", fields: [dicatatOlehId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([supplierId])
+  @@index([barangId])
+  @@index([hutangId])
+  @@index([dicatatOlehId])
+  @@index([tanggal])
+}
+
+model PergerakanStokS2 {
+  id            String     @id @default(cuid())
+  barangId      String
+  penggunaId    String
+  tanggal       DateTime   @db.Timestamptz(3)
+  jumlah        Decimal    @db.Decimal(12, 3)
+  alasan        AlasanStok
+  referensiTipe String
+  referensiId   String
+  dibuatPada    DateTime   @default(now()) @db.Timestamptz(3)
+  diubahPada    DateTime   @updatedAt @db.Timestamptz(3)
+
+  barang   Barang   @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  pengguna Pengguna @relation("PergerakanStokPengguna", fields: [penggunaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([barangId])
+  @@index([penggunaId])
+  @@index([tanggal])
+  @@index([alasan])
+  @@index([referensiTipe, referensiId])
+}
+
+model PenjualanS2 {
+  id           String          @id @default(cuid())
+  noFaktur     String          @unique
+  pelangganId  String?
+  kasirId      String
+  tanggal      DateTime        @db.Timestamptz(3)
+  diskonTotal  Decimal         @db.Decimal(15, 2)
+  total        Decimal         @db.Decimal(15, 2)
+  status       StatusPenjualan
+  noNotaManual String?
+  dibuatPada   DateTime        @default(now()) @db.Timestamptz(3)
+  diubahPada   DateTime        @updatedAt @db.Timestamptz(3)
+
+  pelanggan  Pelanggan?          @relation(fields: [pelangganId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  kasir      Pengguna            @relation("PenjualanKasir", fields: [kasirId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  detail     DetailPenjualanS2[]
+  pembayaran PembayaranS2[]      @relation("PembayaranPenjualan")
+  retur      ReturGaransiS6[]
+
+  @@index([pelangganId])
+  @@index([kasirId])
+  @@index([tanggal])
+  @@index([status])
+}
+
+model DetailPenjualanS2 {
+  id          String   @id @default(cuid())
+  penjualanId String
+  barangId    String
+  jumlah      Decimal  @db.Decimal(12, 3)
+  hargaJual   Decimal  @db.Decimal(15, 2)
+  diskon      Decimal  @db.Decimal(15, 2)
+  hargaModal  Decimal  @db.Decimal(15, 2)
+  laba        Decimal  @db.Decimal(15, 2)
+  dibuatPada  DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada  DateTime @updatedAt @db.Timestamptz(3)
+
+  penjualan PenjualanS2 @relation(fields: [penjualanId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  barang    Barang      @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([penjualanId])
+  @@index([barangId])
+}
+
+model PembayaranS2 {
+  id            String      @id @default(cuid())
+  penjualanId   String?
+  servisId      String?
+  kasirHarianId String
+  dicatatOlehId String
+  tanggal       DateTime    @db.Timestamptz(3)
+  jumlah        Decimal     @db.Decimal(15, 2)
+  metode        MetodeBayar
+  cocokMutasi   Boolean
+  dibuatPada    DateTime    @default(now()) @db.Timestamptz(3)
+  diubahPada    DateTime    @updatedAt @db.Timestamptz(3)
+
+  penjualan   PenjualanS2?  @relation("PembayaranPenjualan", fields: [penjualanId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  servis      ServisS4?     @relation("PembayaranServis", fields: [servisId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  kasirHarian KasirHarianS5 @relation(fields: [kasirHarianId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  dicatatOleh Pengguna      @relation("PembayaranDicatatOleh", fields: [dicatatOlehId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([penjualanId])
+  @@index([servisId])
+  @@index([kasirHarianId])
+  @@index([dicatatOlehId])
+  @@index([tanggal])
+  @@index([metode])
+}
+
+model ServisS4 {
+  id             String       @id @default(cuid())
+  idUnit         String       @unique
+  noFaktur       String?      @unique
+  pelangganId    String
+  teknisiId      String?
+  diterimaOlehId String
+  jenisUnit      String
+  merekModel     String
+  spesifikasi    String?
+  kelengkapan    String?
+  keluhan        String
+  diagnosis      String?
+  hargaAwal      Decimal?     @db.Decimal(15, 2)
+  hargaDeal      Decimal?     @db.Decimal(15, 2)
+  biayaAdmin     Decimal      @db.Decimal(15, 2)
+  status         StatusServis
+  tanggalMasuk   DateTime     @db.Timestamptz(3)
+  dibuatPada     DateTime     @default(now()) @db.Timestamptz(3)
+  diubahPada     DateTime     @updatedAt @db.Timestamptz(3)
+
+  pelanggan     Pelanggan               @relation(fields: [pelangganId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  teknisi       Pengguna?               @relation("ServisTeknisi", fields: [teknisiId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  diterimaOleh  Pengguna                @relation("ServisDiterimaOleh", fields: [diterimaOlehId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  riwayatStatus RiwayatStatusServisS4[]
+  rincian       RincianServisS4[]
+  permintaan    PermintaanSparepartS4[]
+  pembayaran    PembayaranS2[]          @relation("PembayaranServis")
+
+  @@index([pelangganId])
+  @@index([teknisiId])
+  @@index([diterimaOlehId])
+  @@index([status])
+  @@index([tanggalMasuk])
+}
+
+model RiwayatStatusServisS4 {
+  id         String       @id @default(cuid())
+  servisId   String
+  penggunaId String
+  status     StatusServis
+  waktu      DateTime     @db.Timestamptz(3)
+  dibuatPada DateTime     @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime     @updatedAt @db.Timestamptz(3)
+
+  servis   ServisS4 @relation(fields: [servisId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  pengguna Pengguna @relation("RiwayatStatusServisPengguna", fields: [penggunaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([servisId])
+  @@index([penggunaId])
+  @@index([status])
+  @@index([waktu])
+}
+
+model RincianServisS4 {
+  id         String       @id @default(cuid())
+  servisId   String
+  barangId   String?
+  jenis      JenisRincian
+  keterangan String
+  jumlah     Decimal      @db.Decimal(12, 3)
+  harga      Decimal      @db.Decimal(15, 2)
+  dibuatPada DateTime     @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime     @updatedAt @db.Timestamptz(3)
+
+  servis ServisS4 @relation(fields: [servisId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  barang Barang?  @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([servisId])
+  @@index([barangId])
+  @@index([jenis])
+}
+
+model PermintaanSparepartS4 {
+  id          String           @id @default(cuid())
+  servisId    String
+  barangId    String
+  pemintaId   String
+  penyetujuId String?
+  jumlah      Decimal          @db.Decimal(12, 3)
+  status      StatusPermintaan
+  dibuatPada  DateTime         @default(now()) @db.Timestamptz(3)
+  diubahPada  DateTime         @updatedAt @db.Timestamptz(3)
+
+  servis    ServisS4  @relation(fields: [servisId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  barang    Barang    @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  peminta   Pengguna  @relation("PermintaanSparepartPeminta", fields: [pemintaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  penyetuju Pengguna? @relation("PermintaanSparepartPenyetuju", fields: [penyetujuId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([servisId])
+  @@index([barangId])
+  @@index([pemintaId])
+  @@index([penyetujuId])
+  @@index([status])
+}
+
+model KasirHarianS5 {
+  id            String   @id @default(cuid())
+  tanggal       DateTime @unique @db.Date
+  dibukaOlehId  String
+  saldoAwal     Decimal  @db.Decimal(15, 2)
+  kasFisik      Decimal? @db.Decimal(15, 2)
+  setoran       Decimal  @db.Decimal(15, 2)
+  tujuanSetoran String?
+  selisih       Decimal? @db.Decimal(15, 2)
+  keterangan    String?
+  sudahTutup    Boolean
+  dibuatPada    DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada    DateTime @updatedAt @db.Timestamptz(3)
+
+  dibukaOleh  Pengguna        @relation("KasirHarianDibukaOleh", fields: [dibukaOlehId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  pembayaran  PembayaranS2[]
+  pengeluaran PengeluaranS5[]
+
+  @@index([dibukaOlehId])
+  @@index([sudahTutup])
+}
+
+model PengeluaranS5 {
+  id            String              @id @default(cuid())
+  kasirHarianId String
+  penyetujuId   String
+  tanggal       DateTime            @db.Timestamptz(3)
+  kategori      KategoriPengeluaran
+  jumlah        Decimal             @db.Decimal(15, 2)
+  metode        MetodeBayar
+  keterangan    String?
+  dibuatPada    DateTime            @default(now()) @db.Timestamptz(3)
+  diubahPada    DateTime            @updatedAt @db.Timestamptz(3)
+
+  kasirHarian KasirHarianS5 @relation(fields: [kasirHarianId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  penyetuju   Pengguna      @relation("PengeluaranPenyetuju", fields: [penyetujuId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([kasirHarianId])
+  @@index([penyetujuId])
+  @@index([tanggal])
+  @@index([kategori])
+  @@index([metode])
+}
+
+model HutangS5 {
+  id               String    @id @default(cuid())
+  supplierId       String
+  tanggal          DateTime  @db.Timestamptz(3)
+  noFaktur         String
+  total            Decimal   @db.Decimal(15, 2)
+  sisa             Decimal   @db.Decimal(15, 2)
+  tanggalPelunasan DateTime? @db.Timestamptz(3)
+  dibuatPada       DateTime  @default(now()) @db.Timestamptz(3)
+  diubahPada       DateTime  @updatedAt @db.Timestamptz(3)
+
+  supplier         Supplier             @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  barangMasuk      BarangMasukS2[]
+  pembayaranHutang PembayaranHutangS5[]
+
+  @@index([supplierId])
+  @@index([tanggal])
+  @@index([tanggalPelunasan])
+}
+
+model PembayaranHutangS5 {
+  id         String      @id @default(cuid())
+  hutangId   String
+  tanggal    DateTime    @db.Timestamptz(3)
+  jumlah     Decimal     @db.Decimal(15, 2)
+  metode     MetodeBayar
+  dibuatPada DateTime    @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime    @updatedAt @db.Timestamptz(3)
+
+  hutang HutangS5 @relation(fields: [hutangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([hutangId])
+  @@index([tanggal])
+  @@index([metode])
+}
+
+model PengajuanHapusS5 {
+  id          String          @id @default(cuid())
+  pengajuId   String
+  penyetujuId String?
+  entitas     String
+  entitasId   String
+  dataDihapus Json
+  alasan      String
+  status      StatusPengajuan
+  waktu       DateTime        @db.Timestamptz(3)
+  dibuatPada  DateTime        @default(now()) @db.Timestamptz(3)
+  diubahPada  DateTime        @updatedAt @db.Timestamptz(3)
+
+  pengaju   Pengguna  @relation("PengajuanHapusPengaju", fields: [pengajuId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  penyetuju Pengguna? @relation("PengajuanHapusPenyetuju", fields: [penyetujuId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([pengajuId])
+  @@index([penyetujuId])
+  @@index([entitas, entitasId])
+  @@index([status])
+  @@index([waktu])
+}
+
+model ReturGaransiS6 {
+  id          String      @id @default(cuid())
+  barangId    String
+  penjualanId String
+  penggantiId String?
+  tanggal     DateTime    @db.Timestamptz(3)
+  status      StatusRetur
+  dibuatPada  DateTime    @default(now()) @db.Timestamptz(3)
+  diubahPada  DateTime    @updatedAt @db.Timestamptz(3)
+
+  barang    Barang      @relation("BarangReturAsal", fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  penjualan PenjualanS2 @relation(fields: [penjualanId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  pengganti Barang?     @relation("BarangReturPengganti", fields: [penggantiId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([barangId])
+  @@index([penjualanId])
+  @@index([penggantiId])
+  @@index([tanggal])
+  @@index([status])
+}
+
+model StockOpnameS6 {
+  id           String   @id @default(cuid())
+  barangId     String
+  penyetujuId  String?
+  tanggal      DateTime @db.Timestamptz(3)
+  stokTercatat Decimal  @db.Decimal(12, 3)
+  stokFisik    Decimal  @db.Decimal(12, 3)
+  selisih      Decimal  @db.Decimal(12, 3)
+  dibuatPada   DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada   DateTime @updatedAt @db.Timestamptz(3)
+
+  barang    Barang    @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  penyetuju Pengguna? @relation("StockOpnamePenyetuju", fields: [penyetujuId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([barangId])
+  @@index([penyetujuId])
+  @@index([tanggal])
+}
+
+model UnitKanibalanS7 {
+  id         String   @id @default(cuid())
+  unit       String
+  modalAwal  Decimal  @db.Decimal(15, 2)
+  untungRugi Decimal? @db.Decimal(15, 2)
+  dibuatPada DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime @updatedAt @db.Timestamptz(3)
+
+  part PartKanibalanS7[]
+}
+
+model PartKanibalanS7 {
+  id              String   @id @default(cuid())
+  unitKanibalanId String
+  barangId        String
+  jumlah          Decimal  @db.Decimal(12, 3)
+  jumlahTerjual   Decimal  @db.Decimal(12, 3)
+  dibuatPada      DateTime @default(now()) @db.Timestamptz(3)
+  diubahPada      DateTime @updatedAt @db.Timestamptz(3)
+
+  unitKanibalan UnitKanibalanS7 @relation(fields: [unitKanibalanId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  barang        Barang          @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([unitKanibalanId])
+  @@index([barangId])
+}

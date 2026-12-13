@@ -16,7 +16,7 @@ function hideCostPriceForTechnician(request, response, next) {
   const sendJson = response.json;
   response.json = function jsonWithoutCostPrice(body) {
     const isTechnician = request.user
-      && request.user.peran.some((role) => role.kode === 'TEKNISI');
+      && request.user.peran.includes('TEKNISI');
 
     return sendJson.call(this, isTechnician ? removeHargaModal(body) : body);
   };

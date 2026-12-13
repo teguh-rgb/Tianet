@@ -1,0 +1,263 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { PrismaPg } from '@prisma/adapter-pg';
+import app from '../src/app.js';
+import { PrismaClient } from '../src/generated/prisma/client.ts';
+import { createSessionToken } from '../src/utils/session.js';
+import { assertTestDatabase } from '../scripts/integration-db-safety.mjs';
+
+const roles = [
+  { id: 'role-approver', kode: 'APPROVER', nama: 'Approver' },
+  { id: 'role-admin', kode: 'ADMIN', nama: 'Admin' },
+  { id: 'role-kasir', kode: 'KASIR', nama: 'Kasir / Keuangan' },
+  { id: 'role-teknisi', kode: 'TEKNISI', nama: 'Teknisi' },
+];
+const testUsers = [
+  { id: 'user-approver', nama: 'Approver Uji', username: 'approver-uji', peranId: 'role-approver' },
+  { id: 'user-admin', nama: 'Admin Uji', username: 'admin-uji', peranId: 'role-admin' },
+  { id: 'user-kasir', nama: 'Kasir Uji', username: 'kasir-uji', peranId: 'role-kasir' },
+  { id: 'user-teknisi', nama: 'Teknisi Uji', username: 'teknisi-uji', peranId: 'role-teknisi' },
+];
+
+let prisma;
+
+function session(userId = 'user-approver') {
+  return { Cookie: `sesi=${createSessionToken(userId)}` };
+}
+
+async function addApprover(id, username) {
+  await prisma.pengguna.create({
+    data: {
+      id,
+      nama: username,
+      username,
+      kataSandiHash: 'not-used-for-cookie-authentication',
+    },
+  });
+  await prisma.penggunaPeran.create({
+    data: { penggunaId: id, peranId: 'role-approver' },
+  });
+}
+
+beforeAll(async () => {
+  assertTestDatabase(process.env.DATABASE_URL);
+  prisma = new PrismaClient({
+    adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
+  });
+  app.locals.prisma = prisma;
+  await prisma.$connect();
+});
+
+beforeEach(async () => {
+  await prisma.$executeRawUnsafe(
+    'TRUNCATE TABLE "Barang", "Kategori", "Merek", "Lokasi", "Satuan", "Supplier", "Pelanggan", "PenggunaPeran", "LogAktivitas", "Peran", "Pengguna" RESTART IDENTITY CASCADE',
+  );
+  await prisma.peran.createMany({ data: roles });
+  await prisma.pengguna.createMany({
+    data: testUsers.map(({ peranId, ...user }) => ({
+      ...user,
+      kataSandiHash: 'not-used-for-cookie-authentication',
+    })),
+  });
+  await prisma.penggunaPeran.createMany({
+    data: testUsers.map(({ id, peranId }) => ({ penggunaId: id, peranId })),
+  });
+});
+
+afterAll(async () => {
+  if (prisma) await prisma.$disconnect();
+});
+
+describe('endpoint pengguna dan log dengan PostgreSQL nyata', () => {
+  it('menolak username ganda dengan HTTP 409', async () => {
+    const response = await request(app)
+      .post('/api/pengguna')
+      .set(session())
+      .send({
+        nama: 'Nama Duplikat',
+        username: 'teknisi-uji',
+        kataSandi: 'FirstPassword12!',
+        peran: ['TEKNISI'],
+      });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toHaveProperty('pesan');
+    expect(await prisma.pengguna.count({ where: { username: 'teknisi-uji' } })).toBe(1);
+  });
+
+  it('menjaga peran lama ketika salah satu kode peran baru tidak valid', async () => {
+    const response = await request(app)
+      .patch('/api/pengguna/user-teknisi')
+      .set(session())
+      .send({ peran: ['ADMIN', 'KODE_TIDAK_VALID'] });
+
+    expect(response.status).toBe(400);
+    const user = await prisma.pengguna.findUnique({
+      where: { id: 'user-teknisi' },
+      include: { peran: { include: { peran: true } } },
+    });
+    expect(user.peran.map(({ peran }) => peran.kode)).toEqual(['TEKNISI']);
+    expect(await prisma.logAktivitas.count()).toBe(0);
+  });
+
+  it('menggulung balik perubahan bersama baris log dan tidak mencatat kredensial', async () => {
+    const created = await request(app)
+      .post('/api/pengguna')
+      .set(session())
+      .send({
+        nama: 'Akun Baru',
+        username: 'akun-baru',
+        kataSandi: 'InitialPassword12!',
+        peran: ['TEKNISI'],
+      });
+    expect(created.status).toBe(201);
+
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "LogAktivitas" ADD CONSTRAINT "integration_reject_user_update_log" CHECK ("aksi" <> 'UBAH_PENGGUNA')`,
+    );
+    try {
+      const failedUpdate = await request(app)
+        .patch(`/api/pengguna/${created.body.pengguna.id}`)
+        .set(session())
+        .send({ nama: 'Perubahan Harus Batal' });
+
+      expect(failedUpdate.status).toBe(500);
+      const unchanged = await prisma.pengguna.findUnique({
+        where: { id: created.body.pengguna.id },
+      });
+      expect(unchanged.nama).toBe('Akun Baru');
+      expect(await prisma.logAktivitas.count()).toBe(1);
+    } finally {
+      await prisma.$executeRawUnsafe(
+        'ALTER TABLE "LogAktivitas" DROP CONSTRAINT "integration_reject_user_update_log"',
+      );
+    }
+
+    const persistedLogs = await prisma.logAktivitas.findMany();
+    expect(JSON.stringify(persistedLogs)).not.toMatch(/kataSandi(Hash)?/i);
+  });
+
+  it('melindungi Approver aktif terakhir, tetapi mengizinkan perubahan bila ada dua', async () => {
+    const deactivateLast = await request(app)
+      .patch('/api/pengguna/user-approver')
+      .set(session())
+      .send({ aktif: false });
+    expect(deactivateLast.status).toBe(409);
+
+    const removeLastRole = await request(app)
+      .patch('/api/pengguna/user-approver')
+      .set(session())
+      .send({ peran: ['ADMIN'] });
+    expect(removeLastRole.status).toBe(409);
+    expect(await prisma.pengguna.findUnique({ where: { id: 'user-approver' } }))
+      .toMatchObject({ aktif: true });
+    expect(await prisma.penggunaPeran.findMany({ where: { penggunaId: 'user-approver' } }))
+      .toHaveLength(1);
+
+    await addApprover('user-approver-2', 'approver-kedua');
+    const allowed = await request(app)
+      .patch('/api/pengguna/user-approver')
+      .set(session())
+      .send({ aktif: false });
+
+    expect(allowed.status).toBe(200);
+    expect(await prisma.pengguna.count({
+      where: { aktif: true, peran: { some: { peran: { kode: 'APPROVER' } } } },
+    })).toBe(1);
+  });
+
+  it('tetap menyisakan Approver saat dua perubahan terjadi bersamaan', async () => {
+    await addApprover('user-approver-2', 'approver-kedua');
+
+    const responses = await Promise.all([
+      request(app)
+        .patch('/api/pengguna/user-approver')
+        .set(session('user-approver'))
+        .send({ aktif: false }),
+      request(app)
+        .patch('/api/pengguna/user-approver-2')
+        .set(session('user-approver-2'))
+        .send({ aktif: false }),
+    ]);
+
+    expect(responses.map(({ status }) => status).every((status) => [200, 401, 409].includes(status)))
+      .toBe(true);
+    expect(await prisma.pengguna.count({
+      where: { aktif: true, peran: { some: { peran: { kode: 'APPROVER' } } } },
+    })).toBe(1);
+  });
+
+  it('memfilter log dan menghitung total berdasarkan pengguna, entitas, tanggal, dan halaman', async () => {
+    await prisma.logAktivitas.createMany({
+      data: [
+        {
+          id: 'log-pengguna-10',
+          waktu: new Date('2026-12-10T12:00:00.000Z'),
+          penggunaId: 'user-approver',
+          aksi: 'UBAH',
+          entitas: 'Pengguna',
+          entitasId: 'user-teknisi',
+        },
+        {
+          id: 'log-pengguna-11-awal',
+          waktu: new Date('2026-12-11T10:00:00.000Z'),
+          penggunaId: 'user-approver',
+          aksi: 'UBAH',
+          entitas: 'Pengguna',
+          entitasId: 'user-admin',
+        },
+        {
+          id: 'log-pengguna-11-akhir',
+          waktu: new Date('2026-12-11T12:00:00.000Z'),
+          penggunaId: 'user-approver',
+          aksi: 'UBAH',
+          entitas: 'Pengguna',
+          entitasId: 'user-kasir',
+        },
+        {
+          id: 'log-entitas-lain',
+          waktu: new Date('2026-12-11T13:00:00.000Z'),
+          penggunaId: 'user-approver',
+          aksi: 'UBAH',
+          entitas: 'Barang',
+          entitasId: 'barang-uji',
+        },
+        {
+          id: 'log-pengguna-lain',
+          waktu: new Date('2026-12-11T14:00:00.000Z'),
+          penggunaId: 'user-admin',
+          aksi: 'UBAH',
+          entitas: 'Pengguna',
+          entitasId: 'user-kasir',
+        },
+      ],
+    });
+
+    const response = await request(app)
+      .get('/api/log?penggunaId=user-approver&entitas=Pengguna&tanggalMulai=2026-12-10&tanggalAkhir=2026-12-11&page=2&limit=1')
+      .set(session());
+
+    expect(response.status).toBe(200);
+    expect(response.body.log.map(({ id }) => id)).toEqual(['log-pengguna-11-awal']);
+    expect(response.body.paginasi).toEqual({
+      halaman: 2,
+      batas: 1,
+      total: 3,
+      totalHalaman: 3,
+    });
+  });
+
+  it('langsung menolak cookie lama setelah akun dinonaktifkan', async () => {
+    const oldSession = session('user-teknisi');
+    const before = await request(app).get('/api/auth/me').set(oldSession);
+    expect(before.status).toBe(200);
+
+    await prisma.pengguna.update({
+      where: { id: 'user-teknisi' },
+      data: { aktif: false },
+    });
+    const after = await request(app).get('/api/auth/me').set(oldSession);
+
+    expect(after.status).toBe(401);
+  });
+});
