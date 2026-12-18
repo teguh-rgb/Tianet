@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import ExcelJS from 'exceljs';
 import request from 'supertest';
 import { PrismaPg } from '@prisma/adapter-pg';
 import app from '../src/app.js';
@@ -50,7 +51,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await prisma.$executeRawUnsafe(
-    'TRUNCATE TABLE "Barang", "Kategori", "Merek", "Lokasi", "Satuan", "Supplier", "Pelanggan", "PenggunaPeran", "LogAktivitas", "Peran", "Pengguna" RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE "PengajuanHapus", "PergerakanStok", "BarangMasuk", "Barang", "Kategori", "Merek", "Lokasi", "Satuan", "Supplier", "Pelanggan", "PenggunaPeran", "LogAktivitas", "Peran", "Pengguna" RESTART IDENTITY CASCADE',
   );
   await prisma.peran.createMany({ data: roles });
   await prisma.pengguna.createMany({
@@ -259,5 +260,171 @@ describe('endpoint pengguna dan log dengan PostgreSQL nyata', () => {
     const after = await request(app).get('/api/auth/me').set(oldSession);
 
     expect(after.status).toBe(401);
+  });
+});
+
+describe('endpoint data barang dan pengajuan hapus dengan PostgreSQL nyata', () => {
+  beforeEach(async () => {
+    await prisma.kategori.createMany({
+      data: [
+        { id: 'kat-laptop', nama: 'Laptop', aktif: true },
+        { id: 'kat-komponen', nama: 'Komponen', aktif: true },
+      ],
+    });
+    await prisma.merek.createMany({
+      data: [
+        { id: 'mrk-asus', nama: 'ASUS', aktif: true },
+        { id: 'mrk-lenovo', nama: 'Lenovo', aktif: true },
+      ],
+    });
+    await prisma.satuan.createMany({
+      data: [
+        { id: 'sat-unit', nama: 'unit', aktif: true },
+        { id: 'sat-meter', nama: 'meter', aktif: true },
+      ],
+    });
+    await prisma.lokasi.createMany({
+      data: [
+        { id: 'lok-gudang', nama: 'Gudang Utama', aktif: true },
+        { id: 'lok-etalase', nama: 'Etalase', aktif: true },
+      ],
+    });
+    await prisma.supplier.create({
+      data: { id: 'sup-utama', nama: 'Supplier Utama', kontak: '08123456789' },
+    });
+  });
+
+  it('menyimpan CRUD barang dengan presisi Decimal, filter pencarian, dan log perubahan', async () => {
+    const createRes = await request(app)
+      .post('/api/barang')
+      .set(session('user-admin'))
+      .send({
+        kategoriId: 'kat-laptop',
+        merekId: 'mrk-asus',
+        satuanId: 'sat-unit',
+        lokasiId: 'lok-gudang',
+        seri: 'ASUS VivoBook Pro 14',
+        kondisi: 'BARU',
+        spesifikasi: 'OLED 16GB',
+        hargaModal: 10500000.5,
+        hargaJual: 12999000.75,
+        stok: 3.25,
+        garansiBulan: 24,
+        stokMinimum: 1.5,
+      });
+
+    expect(createRes.status).toBe(201);
+    const barangId = createRes.body.barang.id;
+    expect(createRes.body.barang.stok).toBe('3.25');
+
+    const updateRes = await request(app)
+      .put(`/api/barang/${barangId}`)
+      .set(session('user-admin'))
+      .send({ hargaJual: 13250000, status: 'PROMO' });
+    expect(updateRes.status).toBe(200);
+
+    const searchRes = await request(app)
+      .get('/api/barang?search=VivoBook&kategori=Laptop&aktif=true')
+      .set(session('user-teknisi'));
+    expect(searchRes.status).toBe(200);
+    expect(searchRes.body.barang).toHaveLength(1);
+    expect(searchRes.body.barang[0]).not.toHaveProperty('hargaModal');
+
+    const logRes = await request(app)
+      .get(`/api/barang/${barangId}/log`)
+      .set(session('user-approver'));
+    expect(logRes.status).toBe(200);
+    expect(logRes.body.log.map((l) => l.aksi)).toEqual(['UBAH_BARANG', 'TAMBAH_BARANG']);
+    expect(logRes.body.log[0].dataSebelum.hargaJual).toBe('12999000.75');
+    expect(logRes.body.log[0].dataSesudah.hargaJual).toBe('13250000');
+  });
+
+  it('mengimpor baris valid dalam transaksi dan melaporkan baris gagal serta judul kelompok', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Data Barang');
+    sheet.addRows([
+      ['Kategori', 'Merek', 'Seri', 'Kondisi', 'Satuan', 'Lokasi', 'Status', 'Spesifikasi', 'Harga Modal', 'Harga Jual', 'Stok', 'Garansi (Bulan)', 'Stok Minimum'],
+      ['LAPTOP'],
+      ['Laptop', 'Lenovo', 'ThinkPad X1 Carbon', 'SECOND', 'unit', 'Etalase', 'TERSEDIA', 'i7 16GB', 7000000, 9500000, 2, 3, 1],
+      ['TidakAda', 'Lenovo', 'Barang Bermasalah', 'BARU', 'unit', 'Etalase', '', '', 1000, 2000, 1, 0, 0],
+    ]);
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+
+    const importRes = await request(app)
+      .post('/api/barang/impor')
+      .set(session('user-admin'))
+      .attach('file', buffer, 'impor.xlsx');
+
+    expect(importRes.status).toBe(200);
+    expect(importRes.body.ringkasan).toEqual({
+      totalBarisDiproses: 2,
+      berhasil: 1,
+      gagal: 1,
+      judulKelompok: 1,
+    });
+    expect(importRes.body.barisJudulKelompok).toEqual([{ baris: 2, judul: 'LAPTOP' }]);
+    expect(importRes.body.barisGagal).toHaveLength(1);
+    expect(await prisma.barang.count()).toBe(1);
+  });
+
+  it('menjalankan pengajuan hapus dengan batas RBAC Approver dan soft delete saat terbentur Restrict', async () => {
+    const b1 = await prisma.barang.create({
+      data: {
+        kategoriId: 'kat-komponen',
+        merekId: 'mrk-asus',
+        satuanId: 'sat-unit',
+        lokasiId: 'lok-gudang',
+        seri: 'SSD NVMe 1TB',
+        kondisi: 'BARU',
+        status: 'TERSEDIA',
+        hargaModal: 900000,
+        hargaJual: 1200000,
+        stok: 5,
+      },
+    });
+    await prisma.barangMasuk.create({
+      data: {
+        supplierId: 'sup-utama',
+        barangId: b1.id,
+        dicatatOlehId: 'user-admin',
+        tanggal: new Date('2026-12-15T00:00:00.000Z'),
+        noFakturSupplier: 'INV-001',
+        jumlah: 5,
+        hargaModal: 900000,
+      },
+    });
+
+    const reqRes = await request(app)
+      .post(`/api/barang/${b1.id}/pengajuan-hapus`)
+      .set(session('user-admin'))
+      .send({ alasan: 'Produk dihentikan supplier' });
+    expect(reqRes.status).toBe(201);
+    const pengajuanId = reqRes.body.pengajuan.id;
+
+    const adminApprove = await request(app)
+      .patch(`/api/barang/pengajuan-hapus/${pengajuanId}`)
+      .set(session('user-admin'))
+      .send({ status: 'DISETUJUI' });
+    expect(adminApprove.status).toBe(403);
+
+    const approverApprove = await request(app)
+      .patch(`/api/barang/pengajuan-hapus/${pengajuanId}`)
+      .set(session('user-approver'))
+      .send({ status: 'DISETUJUI' });
+    expect(approverApprove.status).toBe(200);
+    expect(approverApprove.body.tindakanBarang).toBe('SOFT_DELETE');
+    expect(approverApprove.body.barang.aktif).toBe(false);
+
+    const dbBarang = await prisma.barang.findUnique({ where: { id: b1.id } });
+    expect(dbBarang.aktif).toBe(false);
+
+    const logsRes = await request(app)
+      .get(`/api/barang/${b1.id}/log`)
+      .set(session('user-approver'));
+    expect(logsRes.status).toBe(200);
+    expect(logsRes.body.log.map((l) => l.aksi)).toEqual([
+      'NONAKTIFKAN_BARANG',
+      'PENGAJUAN_HAPUS_BARANG',
+    ]);
   });
 });
