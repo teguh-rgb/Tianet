@@ -1,6 +1,22 @@
 const { z } = require('zod');
+const {
+  ALLOW_SELF_APPROVAL,
+  BARANG_SORT_BY_ALLOWLIST,
+  BARANG_SORT_ORDER_ALLOWLIST,
+  BARANG_STATUS_FILTERS,
+  DEFAULT_BARANG_SORT_BY,
+  DEFAULT_BARANG_SORT_ORDER,
+  DEFAULT_LIMIT,
+  DEFAULT_PAGE,
+  DUPLICATE_BARANG_MESSAGE,
+  LEGACY_BARANG_STATUS_FILTERS,
+  MAX_LIMIT,
+  normalizeBarangIdentity,
+  statusMetadataFor,
+} = require('../config/barang-policy');
 const { HttpError } = require('../utils/http-error');
 const { tulisLog } = require('../utils/log');
+const { isValidNonNegativeDecimal } = require('../utils/decimal-validation');
 const {
   KONDISI_VALUES,
   buildBarangTemplateWorkbook,
@@ -14,18 +30,45 @@ const barangInclude = {
   lokasi: { select: { id: true, nama: true } },
 };
 
+const positiveSafeIntegerQuery = z.string()
+  .regex(/^[1-9]\d*$/)
+  .refine((value) => Number.isSafeInteger(Number(value)));
+const hargaSchema = z.number().refine((value) => isValidNonNegativeDecimal(value, 14, 2));
+const stokSchema = z.number().refine((value) => isValidNonNegativeDecimal(value, 14, 3));
+const garansiSchema = z.number().int().min(0).max(2147483647);
+const barangStatusFilterValues = [
+  ...BARANG_STATUS_FILTERS,
+  ...LEGACY_BARANG_STATUS_FILTERS,
+];
+
 const listBarangQuerySchema = z.object({
-  page: z.string().regex(/^[1-9]\d*$/).optional(),
-  limit: z.string().regex(/^[1-9]\d*$/).optional(),
+  page: positiveSafeIntegerQuery.optional(),
+  limit: positiveSafeIntegerQuery.optional(),
+  sortBy: z.enum(BARANG_SORT_BY_ALLOWLIST).optional(),
+  sortOrder: z.enum(BARANG_SORT_ORDER_ALLOWLIST).optional(),
   search: z.string().trim().min(1).optional(),
   kategoriId: z.string().trim().min(1).optional(),
   kategori: z.string().trim().min(1).optional(),
   merekId: z.string().trim().min(1).optional(),
   lokasiId: z.string().trim().min(1).optional(),
   kondisi: z.enum(KONDISI_VALUES).optional(),
-  status: z.string().trim().min(1).optional(),
+  status: z.string().trim().min(1).max(64)
+    .refine((value) => barangStatusFilterValues.some(
+      (allowed) => allowed.toLowerCase() === value.toLowerCase(),
+    ))
+    .optional(),
+  statusBarang: z.string().trim().min(1).max(64).optional(),
   aktif: z.enum(['true', 'false']).optional(),
-}).strict();
+}).strict().refine((query) => {
+  if (!query.status || !query.aktif) return true;
+  const status = query.status.toLowerCase();
+  if (!BARANG_STATUS_FILTERS.includes(status)) return true;
+  return status !== 'semua' && ((status === 'aktif') === (query.aktif === 'true'));
+}).refine((query) => (
+  !query.statusBarang
+  || !query.status
+  || BARANG_STATUS_FILTERS.includes(query.status.toLowerCase())
+));
 
 const createBarangSchema = z.object({
   kategoriId: z.string().trim().min(1),
@@ -36,12 +79,11 @@ const createBarangSchema = z.object({
   kondisi: z.enum(KONDISI_VALUES),
   status: z.string().trim().min(1).max(64).optional(),
   spesifikasi: z.string().trim().max(2000).nullable().optional(),
-  hargaModal: z.number().finite().nonnegative().nullable().optional(),
-  hargaJual: z.number().finite().nonnegative(),
-  stok: z.number().finite().nonnegative().optional(),
-  garansiBulan: z.number().int().nonnegative().nullable().optional(),
-  stokMinimum: z.number().finite().nonnegative().nullable().optional(),
-  aktif: z.boolean().optional(),
+  hargaModal: hargaSchema.nullable().optional(),
+  hargaJual: hargaSchema,
+  stok: stokSchema.optional(),
+  garansiBulan: garansiSchema.nullable().optional(),
+  stokMinimum: stokSchema.nullable().optional(),
 }).strict();
 
 const updateBarangSchema = z.object({
@@ -53,17 +95,16 @@ const updateBarangSchema = z.object({
   kondisi: z.enum(KONDISI_VALUES).optional(),
   status: z.string().trim().min(1).max(64).optional(),
   spesifikasi: z.string().trim().max(2000).nullable().optional(),
-  hargaModal: z.number().finite().nonnegative().nullable().optional(),
-  hargaJual: z.number().finite().nonnegative().optional(),
-  stok: z.number().finite().nonnegative().optional(),
-  garansiBulan: z.number().int().nonnegative().nullable().optional(),
-  stokMinimum: z.number().finite().nonnegative().nullable().optional(),
-  aktif: z.boolean().optional(),
+  hargaModal: hargaSchema.nullable().optional(),
+  hargaJual: hargaSchema.optional(),
+  stok: stokSchema.optional(),
+  garansiBulan: garansiSchema.nullable().optional(),
+  stokMinimum: stokSchema.nullable().optional(),
 }).strict().refine((value) => Object.keys(value).length > 0);
 
 const paginationQuerySchema = z.object({
-  page: z.string().regex(/^[1-9]\d*$/).optional(),
-  limit: z.string().regex(/^[1-9]\d*$/).optional(),
+  page: positiveSafeIntegerQuery.optional(),
+  limit: positiveSafeIntegerQuery.optional(),
 }).strict();
 
 const createPengajuanHapusSchema = z.object({
@@ -73,8 +114,8 @@ const createPengajuanHapusSchema = z.object({
 const listPengajuanQuerySchema = z.object({
   status: z.enum(['MENUNGGU', 'DISETUJUI', 'DITOLAK']).optional(),
   barangId: z.string().trim().min(1).optional(),
-  page: z.string().regex(/^[1-9]\d*$/).optional(),
-  limit: z.string().regex(/^[1-9]\d*$/).optional(),
+  page: positiveSafeIntegerQuery.optional(),
+  limit: positiveSafeIntegerQuery.optional(),
 }).strict();
 
 const reviewPengajuanSchema = z.object({
@@ -104,12 +145,39 @@ function snapshotBarang(barang) {
 }
 
 function parsePagination(query) {
-  const page = Number(query.page || 1);
-  const limit = Number(query.limit || 20);
-  if (limit > 100) {
-    throw new HttpError(400, 'Batas data per halaman maksimal 100.');
+  const page = Number(query.page || DEFAULT_PAGE);
+  const limit = Number(query.limit || DEFAULT_LIMIT);
+  if (limit > MAX_LIMIT) {
+    throw new HttpError(400, `Batas data per halaman maksimal ${MAX_LIMIT}.`);
+  }
+  if (!Number.isSafeInteger((page - 1) * limit)) {
+    throw new HttpError(400, 'Kombinasi halaman dan batas data tidak valid.');
   }
   return { page, limit };
+}
+
+function barangDenganStatus(barang) {
+  if (!barang) return barang;
+  return {
+    ...barang,
+    statusAktif: statusMetadataFor(barang.aktif),
+  };
+}
+
+async function findDuplicateActiveBarang(tx, candidate, excludeId) {
+  const activeBarang = await tx.barang.findMany({
+    where: { aktif: true },
+    select: {
+      id: true,
+      seri: true,
+      merekId: true,
+      kategoriId: true,
+    },
+  });
+  const identity = normalizeBarangIdentity(candidate);
+  return activeBarang.find((item) => (
+    item.id !== excludeId && normalizeBarangIdentity(item) === identity
+  ));
 }
 
 function buildPaginationMeta(page, limit, total) {
@@ -229,22 +297,49 @@ async function listBarang(request, response) {
     });
   }
 
+  const normalizedStatus = parsed.data.status?.toLowerCase();
+  const statusIsActiveFilter = normalizedStatus
+    ? BARANG_STATUS_FILTERS.includes(normalizedStatus)
+    : false;
+  const activeFilter = statusIsActiveFilter
+    ? {
+      aktif: normalizedStatus === 'semua'
+        ? undefined
+        : normalizedStatus === 'aktif',
+    }
+    : {
+      aktif: parsed.data.aktif === undefined
+        ? true
+        : parsed.data.aktif === 'true',
+    };
   const where = {
     ...(andFilters.length > 0 ? { AND: andFilters } : {}),
     ...(parsed.data.kategoriId ? { kategoriId: parsed.data.kategoriId } : {}),
     ...(parsed.data.merekId ? { merekId: parsed.data.merekId } : {}),
     ...(parsed.data.lokasiId ? { lokasiId: parsed.data.lokasiId } : {}),
     ...(parsed.data.kondisi ? { kondisi: parsed.data.kondisi } : {}),
-    ...(parsed.data.status ? { status: { equals: parsed.data.status, mode: 'insensitive' } } : {}),
-    aktif: parsed.data.aktif !== 'false',
+    ...((statusIsActiveFilter ? parsed.data.statusBarang : parsed.data.status)
+      ? {
+        status: {
+          equals: statusIsActiveFilter ? parsed.data.statusBarang : parsed.data.status,
+          mode: 'insensitive',
+        },
+      }
+      : {}),
+    ...(activeFilter.aktif === undefined ? {} : { aktif: activeFilter.aktif }),
   };
+  const sortBy = parsed.data.sortBy || DEFAULT_BARANG_SORT_BY;
+  const sortOrder = parsed.data.sortOrder || DEFAULT_BARANG_SORT_ORDER;
+  const orderBy = sortBy === 'id'
+    ? [{ id: sortOrder }]
+    : [{ [sortBy]: sortOrder }, { id: 'desc' }];
 
   const prisma = request.app.locals.prisma;
   const [total, barang] = await Promise.all([
     prisma.barang.count({ where }),
     prisma.barang.findMany({
       where,
-      orderBy: [{ dibuatPada: 'desc' }, { id: 'desc' }],
+      orderBy,
       skip: (page - 1) * limit,
       take: limit,
       include: barangInclude,
@@ -252,7 +347,7 @@ async function listBarang(request, response) {
   ]);
 
   return response.status(200).json({
-    barang,
+    barang: barang.map(barangDenganStatus),
     paginasi: buildPaginationMeta(page, limit, total),
   });
 }
@@ -268,7 +363,7 @@ async function getBarangById(request, response) {
     return response.status(404).json({ pesan: 'Barang tidak ditemukan.' });
   }
 
-  return response.status(200).json({ barang });
+  return response.status(200).json({ barang: barangDenganStatus(barang) });
 }
 
 async function createBarang(request, response) {
@@ -281,6 +376,9 @@ async function createBarang(request, response) {
   try {
     const created = await prisma.$transaction(async (tx) => {
       await validateMasterReferences(tx, parsed.data);
+      if (await findDuplicateActiveBarang(tx, parsed.data)) {
+        throw new HttpError(409, DUPLICATE_BARANG_MESSAGE);
+      }
 
       const barang = await tx.barang.create({
         data: {
@@ -297,7 +395,7 @@ async function createBarang(request, response) {
           stok: parsed.data.stok ?? 0,
           garansiBulan: parsed.data.garansiBulan ?? null,
           stokMinimum: parsed.data.stokMinimum ?? null,
-          aktif: parsed.data.aktif ?? true,
+          aktif: true,
         },
         include: barangInclude,
       });
@@ -313,9 +411,9 @@ async function createBarang(request, response) {
       );
 
       return barang;
-    });
+    }, { isolationLevel: 'Serializable' });
 
-    return response.status(201).json({ barang: created });
+    return response.status(201).json({ barang: barangDenganStatus(created) });
   } catch (error) {
     return mapDatabaseError(error);
   }
@@ -339,6 +437,14 @@ async function updateBarang(request, response) {
       }
 
       await validateMasterReferences(tx, parsed.data);
+      const duplicateCandidate = {
+        seri: parsed.data.seri === undefined ? before.seri : parsed.data.seri,
+        merekId: parsed.data.merekId === undefined ? before.merekId : parsed.data.merekId,
+        kategoriId: parsed.data.kategoriId === undefined ? before.kategoriId : parsed.data.kategoriId,
+      };
+      if (await findDuplicateActiveBarang(tx, duplicateCandidate, before.id)) {
+        throw new HttpError(409, DUPLICATE_BARANG_MESSAGE);
+      }
 
       const barang = await tx.barang.update({
         where: { id: before.id },
@@ -356,7 +462,6 @@ async function updateBarang(request, response) {
           ...(parsed.data.stok === undefined ? {} : { stok: parsed.data.stok }),
           ...(parsed.data.garansiBulan === undefined ? {} : { garansiBulan: parsed.data.garansiBulan }),
           ...(parsed.data.stokMinimum === undefined ? {} : { stokMinimum: parsed.data.stokMinimum }),
-          ...(parsed.data.aktif === undefined ? {} : { aktif: parsed.data.aktif }),
         },
         include: barangInclude,
       });
@@ -372,9 +477,9 @@ async function updateBarang(request, response) {
       );
 
       return barang;
-    });
+    }, { isolationLevel: 'Serializable' });
 
-    return response.status(200).json({ barang: updated });
+    return response.status(200).json({ barang: barangDenganStatus(updated) });
   } catch (error) {
     return mapDatabaseError(error);
   }
@@ -444,23 +549,43 @@ async function importBarang(request, response) {
   }
 
   const prisma = request.app.locals.prisma;
-  const [kategori, merek, satuan, lokasi] = await Promise.all([
+  const [kategori, merek, satuan, lokasi, barangAktif] = await Promise.all([
     prisma.kategori.findMany({ select: { id: true, nama: true, aktif: true } }),
     prisma.merek.findMany({ select: { id: true, nama: true, aktif: true } }),
     prisma.satuan.findMany({ select: { id: true, nama: true, aktif: true } }),
     prisma.lokasi.findMany({ select: { id: true, nama: true, aktif: true } }),
+    prisma.barang.findMany({
+      where: { aktif: true },
+      select: { id: true, seri: true, merekId: true, kategoriId: true },
+    }),
   ]);
 
   const { validRows, barisGagal, barisJudulKelompok } = await parseBarangImportWorkbook(
     request.file.buffer,
-    { kategori, merek, satuan, lokasi },
+    { kategori, merek, satuan, lokasi, barangAktif },
   );
+  const totalBarisDiproses = validRows.length + barisGagal.length;
 
   let barangBerhasil = [];
   if (validRows.length > 0) {
     barangBerhasil = await prisma.$transaction(async (tx) => {
       const createdItems = [];
+      const activeBarang = await tx.barang.findMany({
+        where: { aktif: true },
+        select: { id: true, seri: true, merekId: true, kategoriId: true },
+      });
+      const identities = new Set(activeBarang.map((barang) => normalizeBarangIdentity(barang)));
       for (const row of validRows) {
+        const identity = normalizeBarangIdentity(row.data);
+        if (identities.has(identity)) {
+          barisGagal.push({
+            baris: row.baris,
+            seri: row.data.seri,
+            alasan: DUPLICATE_BARANG_MESSAGE,
+          });
+          continue;
+        }
+
         const barang = await tx.barang.create({
           data: row.data,
           include: barangInclude,
@@ -474,15 +599,16 @@ async function importBarang(request, response) {
           undefined,
           snapshotBarang(barang),
         );
-        createdItems.push(barang);
+        createdItems.push(barangDenganStatus(barang));
+        identities.add(identity);
       }
       return createdItems;
-    });
+    }, { isolationLevel: 'Serializable' });
   }
 
   return response.status(200).json({
     ringkasan: {
-      totalBarisDiproses: validRows.length + barisGagal.length,
+      totalBarisDiproses,
       berhasil: barangBerhasil.length,
       gagal: barisGagal.length,
       judulKelompok: barisJudulKelompok.length,
@@ -556,7 +682,7 @@ async function createPengajuanHapus(request, response) {
       );
 
       return created;
-    });
+    }, { isolationLevel: 'Serializable' });
 
     return response.status(201).json({ pengajuan });
   } catch (error) {
@@ -615,6 +741,9 @@ async function reviewPengajuanHapus(request, response) {
       }
       if (pengajuan.status !== 'MENUNGGU') {
         throw new HttpError(409, 'Pengajuan hapus sudah diproses sebelumnya.');
+      }
+      if (!ALLOW_SELF_APPROVAL && pengajuan.pengajuId === request.user.id) {
+        throw new HttpError(403, 'Pengaju tidak boleh menyetujui atau menolak pengajuan hapusnya sendiri.');
       }
 
       if (parsed.data.status === 'DITOLAK') {
@@ -708,7 +837,10 @@ async function reviewPengajuanHapus(request, response) {
       };
     }, { isolationLevel: 'Serializable' });
 
-    return response.status(200).json(result);
+    return response.status(200).json({
+      ...result,
+      barang: barangDenganStatus(result.barang),
+    });
   } catch (error) {
     return mapDatabaseError(error);
   }

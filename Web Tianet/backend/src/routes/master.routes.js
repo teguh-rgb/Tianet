@@ -8,7 +8,7 @@ const {
 } = require('../controllers/master.controller');
 
 const router = express.Router();
-const masterAccess = [authenticate, requireRole('ADMIN', 'APPROVER')];
+const masterAccess = [authenticate, requireRole('ADMIN')];
 
 router.get('/kategori', ...masterAccess, listKategori);
 router.get('/merek', ...masterAccess, listMerek);

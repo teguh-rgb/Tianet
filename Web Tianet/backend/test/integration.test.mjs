@@ -316,6 +316,7 @@ describe('endpoint data barang dan pengajuan hapus dengan PostgreSQL nyata', () 
     expect(createRes.status).toBe(201);
     const barangId = createRes.body.barang.id;
     expect(createRes.body.barang.stok).toBe('3.25');
+    expect(createRes.body.barang.statusAktif).toEqual({ kode: 'AKTIF', label: 'Aktif' });
 
     const updateRes = await request(app)
       .put(`/api/barang/${barangId}`)
@@ -329,6 +330,7 @@ describe('endpoint data barang dan pengajuan hapus dengan PostgreSQL nyata', () 
     expect(searchRes.status).toBe(200);
     expect(searchRes.body.barang).toHaveLength(1);
     expect(searchRes.body.barang[0]).not.toHaveProperty('hargaModal');
+    expect(searchRes.body.barang[0].statusAktif).toEqual({ kode: 'AKTIF', label: 'Aktif' });
 
     const logRes = await request(app)
       .get(`/api/barang/${barangId}/log`)
@@ -337,6 +339,155 @@ describe('endpoint data barang dan pengajuan hapus dengan PostgreSQL nyata', () 
     expect(logRes.body.log.map((l) => l.aksi)).toEqual(['UBAH_BARANG', 'TAMBAH_BARANG']);
     expect(logRes.body.log[0].dataSebelum.hargaJual).toBe('12999000.75');
     expect(logRes.body.log[0].dataSesudah.hargaJual).toBe('13250000');
+  });
+
+  it('menolak duplikat create/update tanpa menolak identitas record itu sendiri', async () => {
+    const first = await prisma.barang.create({
+      data: {
+        kategoriId: 'kat-laptop',
+        merekId: 'mrk-asus',
+        satuanId: 'sat-unit',
+        lokasiId: 'lok-gudang',
+        seri: 'Router TP-Link AX10',
+        kondisi: 'BARU',
+        status: 'TERSEDIA',
+        hargaJual: 500000,
+      },
+    });
+    const second = await prisma.barang.create({
+      data: {
+        kategoriId: 'kat-komponen',
+        merekId: 'mrk-lenovo',
+        satuanId: 'sat-unit',
+        lokasiId: 'lok-gudang',
+        seri: 'Kabel LAN 5 m',
+        kondisi: 'BARU',
+        status: 'TERSEDIA',
+        hargaJual: 30000,
+      },
+    });
+
+    const duplicateCreate = await request(app)
+      .post('/api/barang')
+      .set(session('user-admin'))
+      .send({
+        kategoriId: first.kategoriId,
+        merekId: first.merekId,
+        satuanId: 'sat-unit',
+        lokasiId: 'lok-gudang',
+        seri: '  router   tp-link ax10 ',
+        kondisi: 'BARU',
+        hargaJual: 550000,
+      });
+    expect(duplicateCreate.status).toBe(409);
+    expect(duplicateCreate.body.pesan).toContain('Barang aktif');
+
+    const duplicateUpdate = await request(app)
+      .put(`/api/barang/${second.id}`)
+      .set(session('user-admin'))
+      .send({
+        kategoriId: first.kategoriId,
+        merekId: first.merekId,
+        seri: 'ROUTER TP-LINK AX10',
+      });
+    expect(duplicateUpdate.status).toBe(409);
+
+    const sameIdentityUpdate = await request(app)
+      .patch(`/api/barang/${first.id}`)
+      .set(session('user-admin'))
+      .send({ seri: ' router   TP-Link AX10 ' });
+    expect(sameIdentityUpdate.status).toBe(200);
+  });
+
+  it('menyediakan metadata status, filter aktif kompatibel, sort allowlist, dan paginasi terbatas', async () => {
+    await prisma.barang.createMany({
+      data: [
+        {
+          id: 'barang-router-aktif',
+          kategoriId: 'kat-laptop',
+          merekId: 'mrk-asus',
+          satuanId: 'sat-unit',
+          lokasiId: 'lok-gudang',
+          seri: 'Router AC1200',
+          kondisi: 'BARU',
+          status: 'TERSEDIA',
+          hargaJual: 599000,
+          stok: 5,
+          aktif: true,
+        },
+        {
+          id: 'barang-switch-nonaktif',
+          kategoriId: 'kat-komponen',
+          merekId: 'mrk-lenovo',
+          satuanId: 'sat-unit',
+          lokasiId: 'lok-etalase',
+          seri: 'Switch 8-Port',
+          kondisi: 'SECOND',
+          status: 'PROMO',
+          hargaJual: 319000,
+          stok: 0,
+          aktif: false,
+        },
+      ],
+    });
+
+    const aktif = await request(app)
+      .get('/api/barang?status=aktif')
+      .set(session('user-kasir'));
+    expect(aktif.status).toBe(200);
+    expect(aktif.body.barang.map((barang) => barang.id)).toEqual(['barang-router-aktif']);
+    expect(aktif.body.barang[0].statusAktif).toEqual({ kode: 'AKTIF', label: 'Aktif' });
+
+    const nonaktif = await request(app)
+      .get('/api/barang?status=nonaktif')
+      .set(session('user-teknisi'));
+    expect(nonaktif.status).toBe(200);
+    expect(nonaktif.body.barang[0].statusAktif).toEqual({ kode: 'NONAKTIF', label: 'Nonaktif' });
+    expect(nonaktif.body.barang[0]).not.toHaveProperty('hargaModal');
+
+    const semua = await request(app)
+      .get('/api/barang?status=semua&sortBy=seri&sortOrder=asc&limit=100')
+      .set(session('user-admin'));
+    expect(semua.status).toBe(200);
+    expect(semua.body.barang.map((barang) => barang.seri))
+      .toEqual(['Router AC1200', 'Switch 8-Port']);
+    expect(semua.body.paginasi.batas).toBe(100);
+
+    const businessStatus = await request(app)
+      .get('/api/barang?status=semua&statusBarang=TERSEDIA')
+      .set(session('user-admin'));
+    expect(businessStatus.body.barang.map((barang) => barang.id))
+      .toEqual(['barang-router-aktif']);
+
+    const legacyAktif = await request(app)
+      .get('/api/barang?aktif=false')
+      .set(session('user-admin'));
+    expect(legacyAktif.body.barang.map((barang) => barang.id)).toEqual(['barang-switch-nonaktif']);
+
+    const legacyBusinessStatus = await request(app)
+      .get('/api/barang?status=TERSEDIA&aktif=true')
+      .set(session('user-admin'));
+    expect(legacyBusinessStatus.body.barang.map((barang) => barang.id))
+      .toEqual(['barang-router-aktif']);
+
+    for (const query of [
+      'status=tidak-valid',
+      'sortBy=hargaModal',
+      'sortBy=hargaBeli',
+      'hargaModal=1000',
+      'sortOrder=sideways',
+      'limit=101',
+    ]) {
+      const invalid = await request(app)
+        .get(`/api/barang?${query}`)
+        .set(session('user-kasir'));
+      expect(invalid.status, query).toBe(400);
+    }
+
+    const detail = await request(app)
+      .get('/api/barang/barang-router-aktif')
+      .set(session('user-teknisi'));
+    expect(detail.body.barang.statusAktif).toEqual({ kode: 'AKTIF', label: 'Aktif' });
   });
 
   it('mengimpor baris valid dalam transaksi dan melaporkan baris gagal serta judul kelompok', async () => {
@@ -364,7 +515,51 @@ describe('endpoint data barang dan pengajuan hapus dengan PostgreSQL nyata', () 
     });
     expect(importRes.body.barisJudulKelompok).toEqual([{ baris: 2, judul: 'LAPTOP' }]);
     expect(importRes.body.barisGagal).toHaveLength(1);
+    expect(importRes.body.barangBerhasil[0].statusAktif)
+      .toEqual({ kode: 'AKTIF', label: 'Aktif' });
     expect(await prisma.barang.count()).toBe(1);
+  });
+
+  it('melaporkan duplikat database dan file sebagai error per baris sambil mengimpor baris lain', async () => {
+    await prisma.barang.create({
+      data: {
+        id: 'barang-router-existing',
+        kategoriId: 'kat-laptop',
+        merekId: 'mrk-asus',
+        satuanId: 'sat-unit',
+        lokasiId: 'lok-gudang',
+        seri: 'Router Wi-Fi AC1200',
+        kondisi: 'BARU',
+        status: 'TERSEDIA',
+        hargaJual: 599000,
+        stok: 4,
+        aktif: true,
+      },
+    });
+
+    const workbook = new ExcelJS.Workbook();
+    workbook.addWorksheet('Data Barang').addRows([
+      ['Kategori', 'Merek', 'Seri', 'Kondisi', 'Satuan', 'Lokasi', 'Harga Jual'],
+      ['Laptop', 'ASUS', ' router   wi-fi ac1200 ', 'BARU', 'unit', 'Gudang Utama', 600000],
+      ['Komponen', 'Lenovo', 'Kabel LAN CAT6 10 m', 'BARU', 'meter', 'Etalase', 69000],
+      ['Komponen', 'Lenovo', ' KABEL LAN CAT6 10 M ', 'BARU', 'meter', 'Etalase', 70000],
+    ]);
+
+    const response = await request(app)
+      .post('/api/barang/impor')
+      .set(session('user-admin'))
+      .attach('file', Buffer.from(await workbook.xlsx.writeBuffer()), 'duplikat.xlsx');
+
+    expect(response.status).toBe(200);
+    expect(response.body.ringkasan).toEqual({
+      totalBarisDiproses: 3,
+      berhasil: 1,
+      gagal: 2,
+      judulKelompok: 0,
+    });
+    expect(response.body.barisGagal.map((row) => row.baris)).toEqual([2, 4]);
+    expect(response.body.barisGagal.every((row) => row.alasan.includes('Barang aktif'))).toBe(true);
+    expect(await prisma.barang.count({ where: { aktif: true } })).toBe(2);
   });
 
   it('menjalankan pengajuan hapus dengan batas RBAC Approver dan soft delete saat terbentur Restrict', async () => {
@@ -426,5 +621,92 @@ describe('endpoint data barang dan pengajuan hapus dengan PostgreSQL nyata', () 
       'NONAKTIFKAN_BARANG',
       'PENGAJUAN_HAPUS_BARANG',
     ]);
+  });
+
+  it('menolak self-approval sekalipun pengguna memegang role ADMIN dan APPROVER', async () => {
+    await prisma.penggunaPeran.create({
+      data: { penggunaId: 'user-admin', peranId: 'role-approver' },
+    });
+    const barang = await prisma.barang.create({
+      data: {
+        id: 'barang-self-approval',
+        kategoriId: 'kat-komponen',
+        merekId: 'mrk-asus',
+        satuanId: 'sat-unit',
+        lokasiId: 'lok-gudang',
+        seri: 'Switch untuk self approval',
+        kondisi: 'BARU',
+        status: 'TERSEDIA',
+        hargaJual: 250000,
+        stok: 1,
+      },
+    });
+
+    const submitted = await request(app)
+      .post(`/api/barang/${barang.id}/pengajuan-hapus`)
+      .set(session('user-admin'))
+      .send({ alasan: 'Uji pemisahan tugas' });
+    expect(submitted.status).toBe(201);
+
+    for (const status of ['DISETUJUI', 'DITOLAK']) {
+      const selfReview = await request(app)
+        .patch(`/api/barang/pengajuan-hapus/${submitted.body.pengajuan.id}`)
+        .set(session('user-admin'))
+        .send({ status });
+      expect(selfReview.status).toBe(403);
+      expect(selfReview.body.pesan).toContain('sendiri');
+    }
+    expect(await prisma.pengajuanHapus.findUnique({
+      where: { id: submitted.body.pengajuan.id },
+    })).toMatchObject({ status: 'MENUNGGU', penyetujuId: null });
+  });
+
+  it('mencegah pengajuan hapus ganda dan double-process saat request datang bersamaan', async () => {
+    const barang = await prisma.barang.create({
+      data: {
+        kategoriId: 'kat-komponen',
+        merekId: 'mrk-asus',
+        satuanId: 'sat-unit',
+        lokasiId: 'lok-gudang',
+        seri: 'RAM DDR5 16GB',
+        kondisi: 'BARU',
+        status: 'TERSEDIA',
+        hargaJual: 750000,
+        stok: 2,
+      },
+    });
+
+    const pengajuanResults = await Promise.all([
+      request(app)
+        .post(`/api/barang/${barang.id}/pengajuan-hapus`)
+        .set(session('user-admin'))
+        .send({ alasan: 'Barang tidak lagi dijual' }),
+      request(app)
+        .post(`/api/barang/${barang.id}/pengajuan-hapus`)
+        .set(session('user-admin'))
+        .send({ alasan: 'Barang tidak lagi dijual' }),
+    ]);
+
+    expect(pengajuanResults.map((result) => result.status).sort()).toEqual([201, 409]);
+    const pengajuanId = pengajuanResults.find((result) => result.status === 201).body.pengajuan.id;
+
+    const reviewResults = await Promise.all([
+      request(app)
+        .patch(`/api/barang/pengajuan-hapus/${pengajuanId}`)
+        .set(session('user-approver'))
+        .send({ status: 'DISETUJUI' }),
+      request(app)
+        .patch(`/api/barang/pengajuan-hapus/${pengajuanId}`)
+        .set(session('user-approver'))
+        .send({ status: 'DITOLAK' }),
+    ]);
+
+    expect(reviewResults.map((result) => result.status).sort()).toEqual([200, 409]);
+    expect(await prisma.pengajuanHapus.count({
+      where: { entitasId: barang.id, status: 'MENUNGGU' },
+    })).toBe(0);
+    expect(await prisma.logAktivitas.count({
+      where: { entitas: 'Barang', entitasId: barang.id },
+    })).toBe(2);
   });
 });

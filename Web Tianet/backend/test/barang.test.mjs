@@ -21,6 +21,39 @@ function parseBinary(res, callback) {
   res.on('end', () => callback(null, Buffer.concat(chunks)));
 }
 
+function buildZipWithDeclaredUncompressedSize(size) {
+  const filename = Buffer.from('xl/data.xml');
+  const localHeader = Buffer.alloc(30 + filename.length + 1);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt32LE(0, 14);
+  localHeader.writeUInt32LE(1, 18);
+  localHeader.writeUInt32LE(1, 22);
+  localHeader.writeUInt16LE(filename.length, 26);
+  filename.copy(localHeader, 30);
+  localHeader[30 + filename.length] = 0x78;
+
+  const centralHeader = Buffer.alloc(46 + filename.length);
+  centralHeader.writeUInt32LE(0x02014b50, 0);
+  centralHeader.writeUInt16LE(20, 4);
+  centralHeader.writeUInt16LE(20, 6);
+  centralHeader.writeUInt32LE(0, 16);
+  centralHeader.writeUInt32LE(1, 20);
+  centralHeader.writeUInt32LE(size, 24);
+  centralHeader.writeUInt16LE(filename.length, 28);
+  centralHeader.writeUInt32LE(0, 42);
+  filename.copy(centralHeader, 46);
+
+  const endRecord = Buffer.alloc(22);
+  endRecord.writeUInt32LE(0x06054b50, 0);
+  endRecord.writeUInt16LE(1, 8);
+  endRecord.writeUInt16LE(1, 10);
+  endRecord.writeUInt32LE(centralHeader.length, 12);
+  endRecord.writeUInt32LE(localHeader.length, 16);
+
+  return Buffer.concat([localHeader, centralHeader, endRecord]);
+}
+
 describe('barang routes', () => {
   let prisma;
   let users;
@@ -107,6 +140,13 @@ describe('barang routes', () => {
     users = [
       { id: 'approver-1', nama: 'Approver', username: 'approver', aktif: true, peran: [{ peran: { kode: 'APPROVER' } }] },
       { id: 'admin-1', nama: 'Admin', username: 'admin', aktif: true, peran: [{ peran: { kode: 'ADMIN' } }] },
+      {
+        id: 'admin-approver-1',
+        nama: 'Admin Approver',
+        username: 'admin-approver',
+        aktif: true,
+        peran: [{ peran: { kode: 'ADMIN' } }, { peran: { kode: 'APPROVER' } }],
+      },
       { id: 'kasir-1', nama: 'Kasir', username: 'kasir', aktif: true, peran: [{ peran: { kode: 'KASIR' } }] },
       { id: 'teknisi-1', nama: 'Teknisi', username: 'teknisi', aktif: true, peran: [{ peran: { kode: 'TEKNISI' } }] },
     ];
@@ -352,9 +392,14 @@ describe('barang routes', () => {
       .get('/api/kategori')
       .set(withSession('kasir-1'));
     expect(denied.status).toBe(403);
+
+    const approverDenied = await request(app)
+      .get('/api/kategori')
+      .set(withSession('approver-1'));
+    expect(approverDenied.status).toBe(403);
   });
 
-  it('supports paginated list, search, kategori/aktif filters, and hides hargaModal for TEKNISI', async () => {
+  it('supports status metadata, compatible filters, sorting, pagination, and cost-price protection', async () => {
     const filtered = await request(app)
       .get('/api/barang?search=VivoBook&kategori=Laptop&aktif=true&page=1&limit=10')
       .set(withSession('admin-1'));
@@ -363,6 +408,7 @@ describe('barang routes', () => {
     expect(filtered.body.barang).toHaveLength(1);
     expect(filtered.body.barang[0].id).toBe('brg-1');
     expect(filtered.body.barang[0].hargaModal).toBe('7500000.00');
+    expect(filtered.body.barang[0].statusAktif).toEqual({ kode: 'AKTIF', label: 'Aktif' });
     expect(filtered.body.paginasi).toEqual({
       halaman: 1,
       batas: 10,
@@ -376,12 +422,45 @@ describe('barang routes', () => {
     expect(techList.status).toBe(200);
     expect(techList.body.barang.map((item) => item.id)).toEqual(['brg-1']);
     expect(techList.body.barang[0]).not.toHaveProperty('hargaModal');
+    expect(techList.body.barang[0].statusAktif).toEqual({ kode: 'AKTIF', label: 'Aktif' });
+    expect(techList.body.paginasi).toMatchObject({ halaman: 1, batas: 20 });
+    expect(prisma.barang.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      orderBy: [{ dibuatPada: 'desc' }, { id: 'desc' }],
+    }));
 
     const inactiveList = await request(app)
       .get('/api/barang?aktif=false')
       .set(withSession('admin-1'));
     expect(inactiveList.status).toBe(200);
     expect(inactiveList.body.barang.map((item) => item.id)).toEqual(['brg-2']);
+    expect(inactiveList.body.barang[0].statusAktif).toEqual({ kode: 'NONAKTIF', label: 'Nonaktif' });
+
+    const activeStatus = await request(app)
+      .get('/api/barang?status=aktif')
+      .set(withSession('admin-1'));
+    expect(activeStatus.body.barang.map((item) => item.id)).toEqual(['brg-1']);
+
+    const inactiveStatus = await request(app)
+      .get('/api/barang?status=nonaktif')
+      .set(withSession('admin-1'));
+    expect(inactiveStatus.body.barang.map((item) => item.id)).toEqual(['brg-2']);
+
+    const allStatuses = await request(app)
+      .get('/api/barang?status=semua&statusBarang=TERSEDIA')
+      .set(withSession('admin-1'));
+    expect(allStatuses.body.barang).toHaveLength(2);
+    expect(allStatuses.body.barang.map((item) => item.statusAktif.kode).sort())
+      .toEqual(['AKTIF', 'NONAKTIF']);
+
+    const legacyBusinessStatus = await request(app)
+      .get('/api/barang?status=TERSEDIA&aktif=true')
+      .set(withSession('admin-1'));
+    expect(legacyBusinessStatus.body.barang.map((item) => item.id)).toEqual(['brg-1']);
+
+    const invalidStatus = await request(app)
+      .get('/api/barang?status=tidak-valid')
+      .set(withSession('admin-1'));
+    expect(invalidStatus.status).toBe(400);
 
     const techDetail = await request(app)
       .get('/api/barang/brg-1')
@@ -393,10 +472,59 @@ describe('barang routes', () => {
       .get('/api/barang/tidak-ada')
       .set(withSession('kasir-1'));
     expect(notFound.status).toBe(404);
+
+    const invalidPage = await request(app)
+      .get('/api/barang?page=999999999999999999999')
+      .set(withSession('admin-1'));
+    expect(invalidPage.status).toBe(400);
+
+    for (const query of [
+      'limit=101',
+      'page=9007199254740991&limit=2',
+      'sortBy=tidakAda',
+      'sortOrder=sideways',
+      'sortBy=hargaModal',
+      'sortBy=hargaBeli',
+      'hargaModal=7500000',
+    ]) {
+      const invalidQuery = await request(app)
+        .get(`/api/barang?${query}`)
+        .set(withSession('teknisi-1'));
+      expect(invalidQuery.status, query).toBe(400);
+    }
+
+    const explicitSort = await request(app)
+      .get('/api/barang?status=semua&sortBy=seri&sortOrder=asc&limit=100')
+      .set(withSession('kasir-1'));
+    expect(explicitSort.status).toBe(200);
+    expect(explicitSort.body.paginasi.batas).toBe(100);
+    expect(prisma.barang.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      orderBy: [{ seri: 'asc' }, { id: 'desc' }],
+      take: 100,
+    }));
+
+    const unauthenticated = await request(app).get('/api/barang');
+    expect(unauthenticated.status).toBe(401);
+
+    for (const [method, path] of [
+      ['get', '/api/kategori'],
+      ['get', '/api/barang/impor/template'],
+      ['post', '/api/barang'],
+      ['put', '/api/barang/brg-1'],
+      ['patch', '/api/barang/brg-1'],
+      ['post', '/api/barang/impor'],
+      ['post', '/api/barang/brg-1/pengajuan-hapus'],
+      ['get', '/api/barang/pengajuan-hapus'],
+      ['patch', '/api/barang/pengajuan-hapus/pengajuan-1'],
+      ['get', '/api/barang/brg-1/log'],
+    ]) {
+      const response = await request(app)[method](path);
+      expect(response.status, `${method.toUpperCase()} ${path}`).toBe(401);
+    }
   });
 
   it('creates and updates barang with audit logs and enforces write RBAC', async () => {
-    for (const userId of ['kasir-1', 'teknisi-1']) {
+    for (const userId of ['approver-1', 'kasir-1', 'teknisi-1']) {
       const deniedCreate = await request(app)
         .post('/api/barang')
         .set(withSession(userId))
@@ -410,7 +538,28 @@ describe('barang routes', () => {
           hargaJual: 100000,
         });
       expect(deniedCreate.status).toBe(403);
+
+      const deniedUpdate = await request(app)
+        .put('/api/barang/brg-1')
+        .set(withSession(userId))
+        .send({ status: 'PROMO' });
+      expect(deniedUpdate.status).toBe(403);
     }
+
+    const duplicateCreate = await request(app)
+      .post('/api/barang')
+      .set(withSession('admin-1'))
+      .send({
+        kategoriId: 'kat-1',
+        merekId: 'mrk-1',
+        satuanId: 'sat-1',
+        lokasiId: 'lok-1',
+        seri: '  asus   vivobook 14 ',
+        kondisi: 'BARU',
+        hargaJual: 8900000,
+      });
+    expect(duplicateCreate.status).toBe(409);
+    expect(duplicateCreate.body.pesan).toContain('Barang aktif');
 
     const created = await request(app)
       .post('/api/barang')
@@ -454,6 +603,7 @@ describe('barang routes', () => {
       });
 
     expect(updated.status).toBe(200);
+    expect(updated.body.barang.statusAktif).toEqual({ kode: 'AKTIF', label: 'Aktif' });
     expect(logs).toHaveLength(2);
     expect(logs[1]).toMatchObject({
       penggunaId: 'admin-1',
@@ -477,6 +627,83 @@ describe('barang routes', () => {
     expect(approverLogs.body.log.map((l) => l.aksi)).toEqual(['UBAH_BARANG', 'TAMBAH_BARANG']);
   });
 
+  it('rejects duplicate updates but allows an item to retain its own normalized identity', async () => {
+    const duplicateUpdate = await request(app)
+      .put('/api/barang/brg-2')
+      .set(withSession('admin-1'))
+      .send({
+        kategoriId: 'kat-1',
+        merekId: 'mrk-1',
+        seri: '  ASUS   VivoBook 14 ',
+      });
+    expect(duplicateUpdate.status).toBe(409);
+
+    const ownIdentity = await request(app)
+      .patch('/api/barang/brg-1')
+      .set(withSession('admin-1'))
+      .send({ seri: '  asus   vivobook 14 ' });
+    expect(ownIdentity.status).toBe(200);
+    expect(ownIdentity.body.barang.seri).toBe('asus   vivobook 14');
+
+    const inactiveDuplicate = await request(app)
+      .post('/api/barang')
+      .set(withSession('admin-1'))
+      .send({
+        kategoriId: 'kat-2',
+        merekId: 'mrk-2',
+        satuanId: 'sat-1',
+        lokasiId: 'lok-2',
+        seri: ' ram   ddr4 8gb ',
+        kondisi: 'SECOND',
+        hargaJual: 350000,
+      });
+    expect(inactiveDuplicate.status).toBe(201);
+  });
+
+  it('rejects direct active-state changes and values exceeding database numeric precision', async () => {
+    const inactiveCreate = await request(app)
+      .post('/api/barang')
+      .set(withSession('admin-1'))
+      .send({
+        kategoriId: 'kat-1',
+        merekId: 'mrk-1',
+        satuanId: 'sat-1',
+        lokasiId: 'lok-1',
+        seri: 'Nonaktif tanpa approval',
+        kondisi: 'BARU',
+        hargaJual: 100,
+        aktif: false,
+      });
+    expect(inactiveCreate.status).toBe(400);
+
+    const directDeactivate = await request(app)
+      .put('/api/barang/brg-1')
+      .set(withSession('admin-1'))
+      .send({ aktif: false });
+    expect(directDeactivate.status).toBe(400);
+    expect(barangList.find((item) => item.id === 'brg-1').aktif).toBe(true);
+
+    const invalidMoney = await request(app)
+      .post('/api/barang')
+      .set(withSession('admin-1'))
+      .send({
+        kategoriId: 'kat-1',
+        merekId: 'mrk-1',
+        satuanId: 'sat-1',
+        lokasiId: 'lok-1',
+        seri: 'Harga presisi salah',
+        kondisi: 'BARU',
+        hargaJual: 100.001,
+      });
+    expect(invalidMoney.status).toBe(400);
+
+    const invalidStock = await request(app)
+      .put('/api/barang/brg-1')
+      .set(withSession('admin-1'))
+      .send({ stok: 1.0001 });
+    expect(invalidStock.status).toBe(400);
+  });
+
   it('downloads Excel import template and imports valid rows while reporting group titles and invalid rows', async () => {
     const templateResponse = await request(app)
       .get('/api/barang/impor/template')
@@ -488,12 +715,23 @@ describe('barang routes', () => {
 
     const parsedWorkbook = new ExcelJS.Workbook();
     await parsedWorkbook.xlsx.load(templateResponse.body);
+    expect(parsedWorkbook.worksheets.map((sheet) => sheet.name)).toEqual([
+      'Data Barang',
+      'Panduan & Contoh',
+    ]);
+    expect(parsedWorkbook.getWorksheet('Data Barang').rowCount).toBe(1);
     expect(parsedWorkbook.getWorksheet('Data Barang').getRow(1).values.slice(1, 5)).toEqual([
       'Kategori',
       'Merek',
       'Seri',
       'Kondisi',
     ]);
+    const guideSheet = parsedWorkbook.getWorksheet('Panduan & Contoh');
+    expect(guideSheet.getCell('A2').value).toContain('sesuaikan nama master');
+    expect(guideSheet.rowCount).toBe(7);
+    expect(guideSheet.getRow(5).getCell(3).value).toBe('Archer C6');
+    expect(guideSheet.getRow(6).getCell(3).value).toBe('Kabel LAN CAT6 10 m');
+    expect(guideSheet.getRow(7).getCell(3).value).toBe('TL-SG1008D');
 
     const uploadBuffer = await buildExcelBuffer([
       ['Kategori', 'Merek', 'Seri', 'Kondisi', 'Satuan', 'Lokasi', 'Status', 'Spesifikasi', 'Harga Modal', 'Harga Jual', 'Stok', 'Garansi (Bulan)', 'Stok Minimum'],
@@ -516,6 +754,8 @@ describe('barang routes', () => {
     });
     expect(importResponse.body.barangBerhasil).toHaveLength(1);
     expect(importResponse.body.barangBerhasil[0].seri).toBe('ASUS ZenBook 14');
+    expect(importResponse.body.barangBerhasil[0].statusAktif)
+      .toEqual({ kode: 'AKTIF', label: 'Aktif' });
     expect(importResponse.body.barisJudulKelompok).toEqual([
       { baris: 2, judul: '== KELOMPOK LAPTOP ==' },
     ]);
@@ -534,6 +774,159 @@ describe('barang routes', () => {
       .attach('file', Buffer.from('kolom,nilai'), 'stok.csv');
     expect(csvResponse.status).toBe(400);
     expect(csvResponse.body).toEqual({ pesan: 'Format file harus .xlsx.' });
+
+    const mimeMismatch = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('admin-1'))
+      .attach('file', uploadBuffer, {
+        filename: 'stok.xlsx',
+        contentType: 'text/csv',
+      });
+    expect(mimeMismatch.status).toBe(400);
+    expect(mimeMismatch.body).toEqual({ pesan: 'Tipe file harus Excel (.xlsx).' });
+
+    const approverDenied = await request(app)
+      .get('/api/barang/impor/template')
+      .set(withSession('approver-1'));
+    expect(approverDenied.status).toBe(403);
+
+    const deniedImport = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('approver-1'))
+      .attach('file', uploadBuffer, 'stok.xlsx');
+    expect(deniedImport.status).toBe(403);
+  });
+
+  it('uses centralized header aliases and selects the named data sheet before the fallback sheet', async () => {
+    const workbook = new ExcelJS.Workbook();
+    workbook.addWorksheet('Panduan & Contoh').addRows([
+      ['Kategori', 'Merek', 'Seri', 'Kondisi', 'Satuan', 'Lokasi', 'Harga Jual'],
+      ['Laptop', 'ASUS', 'Baris Panduan Tidak Diimpor', 'BARU', 'unit', 'Gudang Utama', 1],
+    ]);
+    workbook.addWorksheet('Data Barang').addRows([
+      ['Kategori', 'Merek', 'Nama Barang', 'Kondisi', 'Satuan', 'Lokasi Simpan', 'HargaModal', 'HargaJual', 'Garansi'],
+      ['Komponen', 'Lenovo', 'Kabel USB-C 1 m', 'BARU', 'unit', 'Etalase', 50000, 85000, 6],
+    ]);
+    const response = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('admin-1'))
+      .attach('file', Buffer.from(await workbook.xlsx.writeBuffer()), 'alias.xlsx');
+
+    expect(response.status).toBe(200);
+    expect(response.body.ringkasan).toMatchObject({ berhasil: 1, gagal: 0 });
+    expect(response.body.barangBerhasil[0]).toMatchObject({
+      seri: 'Kabel USB-C 1 m',
+      hargaJual: '85000',
+    });
+
+    const fallbackWorkbook = new ExcelJS.Workbook();
+    fallbackWorkbook.addWorksheet('Sheet1').addRows([
+      ['Kategori', 'Merek', 'Seri/Nama', 'Kondisi', 'Satuan', 'Lokasi', 'Harga Jual'],
+      ['Komponen', 'Lenovo', 'Adaptor USB-C 65W', 'BARU', 'unit', 'Etalase', 250000],
+    ]);
+    const fallbackResponse = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('admin-1'))
+      .attach('file', Buffer.from(await fallbackWorkbook.xlsx.writeBuffer()), 'fallback.xlsx');
+
+    expect(fallbackResponse.status).toBe(200);
+    expect(fallbackResponse.body.barangBerhasil[0].seri).toBe('Adaptor USB-C 65W');
+  });
+
+  it('reports database and workbook duplicate identities as row errors while importing valid rows', async () => {
+    const response = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('admin-1'))
+      .attach('file', await buildExcelBuffer([
+        ['Kategori', 'Merek', 'Seri', 'Kondisi', 'Satuan', 'Lokasi', 'Harga Jual'],
+        ['Laptop', 'ASUS', ' asus   vivobook 14 ', 'BARU', 'unit', 'Gudang Utama', 100],
+        ['Komponen', 'Lenovo', 'Kabel USB-C 2 m', 'BARU', 'unit', 'Etalase', 200],
+        ['Komponen', 'Lenovo', ' kabel   usb-c 2 m ', 'BARU', 'unit', 'Etalase', 250],
+      ]), 'duplikat.xlsx');
+
+    expect(response.status).toBe(200);
+    expect(response.body.ringkasan).toEqual({
+      totalBarisDiproses: 3,
+      berhasil: 1,
+      gagal: 2,
+      judulKelompok: 0,
+    });
+    expect(response.body.barisGagal.map((row) => row.baris)).toEqual([2, 4]);
+    expect(response.body.barisGagal.every((row) => row.alasan.includes('Barang aktif'))).toBe(true);
+    expect(response.body.barangBerhasil.map((row) => row.seri)).toEqual(['Kabel USB-C 2 m']);
+    expect(barangList.filter((item) => item.aktif)).toHaveLength(2);
+  });
+
+  it('rejects missing or duplicate required Excel headers and reports numeric errors per row', async () => {
+    const missingHeader = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('admin-1'))
+      .attach('file', await buildExcelBuffer([
+        ['Kategori', 'Seri', 'Harga Jual'],
+        ['Laptop', 'Laptop Uji', 100],
+      ]), 'header-tidak-lengkap.xlsx');
+    expect(missingHeader.status).toBe(400);
+    expect(missingHeader.body.pesan).toContain('header');
+
+    const duplicateHeader = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('admin-1'))
+      .attach('file', await buildExcelBuffer([
+        ['Kategori', 'Merek', 'Seri', 'Nama Barang', 'Kondisi', 'Satuan', 'Lokasi', 'Harga Jual'],
+        ['Laptop', 'ASUS', 'Laptop Uji', 'Nama Kedua', 'BARU', 'unit', 'Gudang Utama', 100],
+      ]), 'header-duplikat.xlsx');
+    expect(duplicateHeader.status).toBe(400);
+
+    const invalidNumeric = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('admin-1'))
+      .attach('file', await buildExcelBuffer([
+        ['Kategori', 'Merek', 'Seri', 'Kondisi', 'Satuan', 'Lokasi', 'Harga Modal', 'Harga Jual', 'Stok', 'Garansi (Bulan)', 'Stok Minimum'],
+        ['Laptop', 'ASUS', 'Harga skala salah', 'BARU', 'unit', 'Gudang Utama', 10.001, 100, 1, 0, 0],
+        ['Laptop', 'ASUS', 'Stok presisi salah', 'BARU', 'unit', 'Gudang Utama', 10, 100, 1.0001, 0, 0],
+        ['Laptop', 'ASUS', 'Garansi melampaui Int32', 'BARU', 'unit', 'Gudang Utama', 10, 100, 1, 2147483648, 0],
+      ]), 'angka-invalid.xlsx');
+    expect(invalidNumeric.status).toBe(200);
+    expect(invalidNumeric.body.ringkasan).toMatchObject({
+      totalBarisDiproses: 3,
+      berhasil: 0,
+      gagal: 3,
+    });
+    expect(invalidNumeric.body.barisGagal.map((row) => row.alasan).join(' '))
+      .toContain('presisi maksimum');
+    expect(invalidNumeric.body.barisGagal.map((row) => row.alasan).join(' '))
+      .toContain('batas maksimum sistem');
+  });
+
+  it('rejects imports with more than 5,000 data rows or an oversized upload', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Data Barang');
+    sheet.addRow([
+      'Kategori', 'Merek', 'Seri', 'Kondisi', 'Satuan', 'Lokasi', 'Harga Jual',
+    ]);
+    for (let row = 0; row < 5001; row += 1) {
+      sheet.addRow(['baris tambahan']);
+    }
+    const tooManyRows = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('admin-1'))
+      .attach('file', Buffer.from(await workbook.xlsx.writeBuffer()), 'banyak-baris.xlsx');
+    expect(tooManyRows.status).toBe(400);
+    expect(tooManyRows.body.pesan).toContain('5000');
+
+    const tooLarge = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('admin-1'))
+      .attach('file', Buffer.alloc((5 * 1024 * 1024) + 1), 'besar.xlsx');
+    expect(tooLarge.status).toBe(400);
+    expect(tooLarge.body).toEqual({ pesan: 'Ukuran file Excel maksimal 5 MB.' });
+
+    const zipBomb = await request(app)
+      .post('/api/barang/impor')
+      .set(withSession('admin-1'))
+      .attach('file', buildZipWithDeclaredUncompressedSize((64 * 1024 * 1024) + 1), 'zip-besar.xlsx');
+    expect(zipBomb.status).toBe(400);
+    expect(zipBomb.body).toEqual({ pesan: 'Isi file Excel hasil ekstrak maksimal 64 MB.' });
   });
 
   it('enforces pengajuan hapus workflow, Approver-only decision RBAC, and Restrict soft-delete fallback', async () => {
@@ -575,6 +968,12 @@ describe('barang routes', () => {
       expect(deniedReview.status).toBe(403);
     }
 
+    const approverCannotSubmitOwnApprovalRequest = await request(app)
+      .post('/api/barang/brg-1/pengajuan-hapus')
+      .set(withSession('approver-1'))
+      .send({ alasan: 'Pengajuan oleh Approver' });
+    expect(approverCannotSubmitOwnApprovalRequest.status).toBe(403);
+
     // Simulasikan relasi Restrict (BarangMasuk ada) -> harus soft delete (aktif = false)
     barangMasukCountMap.set('brg-1', 2);
 
@@ -585,7 +984,15 @@ describe('barang routes', () => {
     expect(approvedSoft.status).toBe(200);
     expect(approvedSoft.body.tindakanBarang).toBe('SOFT_DELETE');
     expect(approvedSoft.body.barang.aktif).toBe(false);
+    expect(approvedSoft.body.barang.statusAktif)
+      .toEqual({ kode: 'NONAKTIF', label: 'Nonaktif' });
     expect(barangList.find((b) => b.id === 'brg-1').aktif).toBe(false);
+
+    const approveAgain = await request(app)
+      .patch(`/api/barang/pengajuan-hapus/${pengajuanId}`)
+      .set(withSession('approver-1'))
+      .send({ status: 'DISETUJUI' });
+    expect(approveAgain.status).toBe(409);
 
     // Barang baru tanpa relasi -> harus hard delete
     const createdClean = await request(app)
@@ -627,6 +1034,30 @@ describe('barang routes', () => {
     ]);
   });
 
+  it('blocks self-approval while allowing a different Approver to process the request', async () => {
+    const submitted = await request(app)
+      .post('/api/barang/brg-1/pengajuan-hapus')
+      .set(withSession('admin-approver-1'))
+      .send({ alasan: 'Pengajuan oleh pengguna dengan dua peran' });
+    expect(submitted.status).toBe(201);
+
+    for (const status of ['DISETUJUI', 'DITOLAK']) {
+      const selfReview = await request(app)
+        .patch(`/api/barang/pengajuan-hapus/${submitted.body.pengajuan.id}`)
+        .set(withSession('admin-approver-1'))
+        .send({ status });
+      expect(selfReview.status).toBe(403);
+      expect(selfReview.body.pesan).toContain('sendiri');
+    }
+    expect(pengajuanList[0].status).toBe('MENUNGGU');
+
+    const otherReviewer = await request(app)
+      .patch(`/api/barang/pengajuan-hapus/${submitted.body.pengajuan.id}`)
+      .set(withSession('approver-1'))
+      .send({ status: 'DITOLAK' });
+    expect(otherReviewer.status).toBe(200);
+  });
+
   it('allows Approver to reject pengajuan hapus without modifying barang', async () => {
     const reqDelete = await request(app)
       .post('/api/barang/brg-1/pengajuan-hapus')
@@ -646,5 +1077,11 @@ describe('barang routes', () => {
       'PENGAJUAN_HAPUS_BARANG',
       'TOLAK_HAPUS_BARANG',
     ]);
+
+    const processRejectedAgain = await request(app)
+      .patch(`/api/barang/pengajuan-hapus/${reqDelete.body.pengajuan.id}`)
+      .set(withSession('approver-1'))
+      .send({ status: 'DISETUJUI' });
+    expect(processRejectedAgain.status).toBe(409);
   });
 });
