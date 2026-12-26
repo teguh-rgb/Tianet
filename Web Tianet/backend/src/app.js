@@ -7,6 +7,9 @@ const penggunaRoutes = require('./routes/pengguna.routes');
 const peranRoutes = require('./routes/peran.routes');
 const logRoutes = require('./routes/log.routes');
 const stokRoutes = require('./routes/stok.routes');
+const barangRoutes = require('./routes/barang.routes');
+const masterRoutes = require('./routes/master.routes');
+const supplierRoutes = require('./routes/supplier.routes');
 const { hideCostPriceForTechnician } = require('./middleware/hide-cost-price.middleware');
 
 const app = express();
@@ -41,6 +44,9 @@ app.use('/api/pengguna', penggunaRoutes);
 app.use('/api/peran', peranRoutes);
 app.use('/api/log', logRoutes);
 app.use('/api/stok', stokRoutes);
+app.use('/api/supplier', supplierRoutes);
+app.use('/api', masterRoutes);
+app.use('/api/barang', barangRoutes);
 app.use((error, request, response, next) => {
   if (error && Number.isInteger(error.status) && error.pesan) {
     return response.status(error.status).json({ pesan: error.pesan });

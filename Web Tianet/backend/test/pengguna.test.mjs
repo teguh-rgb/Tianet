@@ -403,12 +403,16 @@ describe('pengguna and log routes', () => {
 describe('hapusHargaModal', () => {
   const item = { id: 'barang-1', hargaModal: 100, hargaJual: 150, laba: 50 };
 
-  it('removes cost and profit only when every role is TEKNISI', () => {
+  it('removes cost and profit whenever user holds TEKNISI role', () => {
     expect(hapusHargaModal({ peran: ['TEKNISI'] }, item)).toEqual({
       id: 'barang-1',
       hargaJual: 150,
     });
-    expect(hapusHargaModal({ peran: ['TEKNISI', 'ADMIN'] }, item)).toEqual(item);
+    expect(hapusHargaModal({ peran: ['TEKNISI', 'ADMIN'] }, item)).toEqual({
+      id: 'barang-1',
+      hargaJual: 150,
+    });
+    expect(hapusHargaModal({ peran: ['ADMIN'] }, item)).toEqual(item);
     expect(item.hargaModal).toBe(100);
   });
 });

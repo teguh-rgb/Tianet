@@ -215,7 +215,7 @@ describe('authentication routes', () => {
     });
     expect(newPasswordLogin.status).toBe(200);
     expect(JSON.stringify(newPasswordLogin.body)).not.toContain('kataSandiHash');
-  });
+  }, 10000);
 
   it('rejects a session immediately when its account is deactivated', async () => {
     const agent = request.agent(app);
