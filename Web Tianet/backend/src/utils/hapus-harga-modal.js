@@ -1,8 +1,8 @@
 function hapusHargaModal(user, barang) {
-  const hanyaTeknisi = Array.isArray(user.peran)
-    && user.peran.length > 0
-    && user.peran.every((kode) => kode === 'TEKNISI');
-  if (!hanyaTeknisi || !barang || typeof barang !== 'object' || Array.isArray(barang)) {
+  const punyaTeknisi = Boolean(user)
+    && Array.isArray(user.peran)
+    && user.peran.includes('TEKNISI');
+  if (!punyaTeknisi || !barang || typeof barang !== 'object' || Array.isArray(barang)) {
     return barang;
   }
 

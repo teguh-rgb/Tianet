@@ -41,6 +41,7 @@ model Pengguna {
   peran                   PenggunaPeran[]
   logAktivitas            LogAktivitas[]
   barangMasukDicatat      BarangMasuk[]    @relation("BarangMasukDicatatOleh")
+  barangKeluarDicatat     BarangKeluar[]   @relation("BarangKeluarDicatatOleh")
   pergerakanStok          PergerakanStok[]
   pengajuanHapusDiajukan  PengajuanHapus[] @relation("PengajuanHapusPengaju")
   pengajuanHapusDisetujui PengajuanHapus[] @relation("PengajuanHapusPenyetuju")
@@ -159,6 +160,7 @@ model Barang {
   satuan         Satuan           @relation(fields: [satuanId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   lokasi         Lokasi           @relation(fields: [lokasiId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   barangMasuk    BarangMasuk[]
+  barangKeluar   BarangKeluar[]
   pergerakanStok PergerakanStok[]
 
   @@index([kategoriId])
@@ -204,10 +206,31 @@ model BarangMasuk {
   barang      Barang   @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   dicatatOleh Pengguna @relation("BarangMasukDicatatOleh", fields: [dicatatOlehId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
+  @@unique([supplierId, noFakturSupplier])
   @@index([supplierId])
   @@index([barangId])
   @@index([tanggal])
   @@index([dicatatOlehId])
+}
+
+model BarangKeluar {
+  id            String     @id @default(cuid())
+  barangId      String
+  dicatatOlehId String
+  tanggal       DateTime   @db.Timestamptz(3)
+  jumlah        Decimal    @db.Decimal(12, 3)
+  alasan        AlasanStok
+  keterangan    String?
+  dibuatPada    DateTime   @default(now()) @db.Timestamptz(3)
+  diubahPada    DateTime   @updatedAt @db.Timestamptz(3)
+
+  barang      Barang   @relation(fields: [barangId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  dicatatOleh Pengguna @relation("BarangKeluarDicatatOleh", fields: [dicatatOlehId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([barangId])
+  @@index([dicatatOlehId])
+  @@index([tanggal])
+  @@index([alasan])
 }
 
 model PergerakanStok {
