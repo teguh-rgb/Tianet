@@ -1,6 +1,22 @@
 const { z } = require('zod');
 const { HttpError } = require('../utils/http-error');
 const { logActivity } = require('../utils/activity-log');
+const { isValidNonNegativeDecimal } = require('../utils/decimal-validation');
+
+const BARANG_NONAKTIF_MESSAGE = 'Barang sudah dinonaktifkan dan tidak dapat menerima transaksi stok.';
+const BARANG_MENUNGGU_HAPUS_MESSAGE = 'Barang sedang memiliki pengajuan hapus yang menunggu persetujuan dan tidak dapat menerima transaksi stok.';
+const FAKTUR_DUPLIKAT_MESSAGE = 'Nomor faktur supplier tersebut sudah pernah dicatat untuk supplier ini.';
+const TANGGAL_MASA_DEPAN_MESSAGE = 'Tanggal barang masuk tidak boleh melebihi hari ini (WIB).';
+
+const jumlahSchema = z.number().refine(
+  (value) => value > 0 && isValidNonNegativeDecimal(value, 12, 3),
+  { message: 'Jumlah harus lebih dari 0 dan maksimal 3 angka desimal.' },
+);
+
+const hargaModalSchema = z.number().refine(
+  (value) => isValidNonNegativeDecimal(value, 14, 2),
+  { message: 'Harga modal harus berupa angka non-negatif dengan maksimal 2 angka desimal.' },
+);
 
 const dateSchema = z.string().refine((value) => {
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -16,15 +32,16 @@ const barangMasukSchema = z.object({
   barangId: z.string().trim().min(1),
   tanggal: dateSchema,
   noFakturSupplier: z.string().trim().min(1).max(128),
-  jumlah: z.number().finite().positive(),
-  hargaModal: z.number().finite().nonnegative(),
+  jumlah: jumlahSchema,
+  hargaModal: hargaModalSchema,
 }).strict();
 
 const barangKeluarSchema = z.object({
   barangId: z.string().trim().min(1),
   tanggal: dateSchema,
-  jumlah: z.number().finite().positive(),
-  alasan: z.enum(['DIPAKAI_INTERNAL', 'RUSAK']),
+  jumlah: jumlahSchema,
+  alasan: z.enum(['GARANSI', 'DIPAKAI_INTERNAL', 'RUSAK']),
+  keterangan: z.string().trim().max(500).nullable().optional(),
 }).strict();
 
 const historyQuerySchema = z.object({
@@ -50,6 +67,16 @@ function parseDate(value) {
   return new Date(value);
 }
 
+function endOfTodayInJakarta(now = new Date()) {
+  const todayWib = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  return new Date(`${todayWib}T23:59:59.999+07:00`);
+}
+
 function endOfDate(value) {
   const date = parseDate(value);
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -59,7 +86,19 @@ function endOfDate(value) {
   return date;
 }
 
+function validationMessage(error, fallback) {
+  const firstIssue = error.issues && error.issues[0];
+  if (firstIssue && firstIssue.code === 'custom' && firstIssue.message) {
+    return firstIssue.message;
+  }
+  return fallback;
+}
+
 function mapDatabaseError(error) {
+  if (error instanceof HttpError) throw error;
+  if (error && error.code === 'P2002') {
+    throw new HttpError(409, FAKTUR_DUPLIKAT_MESSAGE);
+  }
   if (error && error.code === 'P2003') {
     throw new HttpError(400, 'Supplier atau barang tidak ditemukan.');
   }
@@ -72,10 +111,31 @@ function mapDatabaseError(error) {
   throw error;
 }
 
+async function assertNoPendingDeletion(tx, barangId) {
+  const pendingDeletion = await tx.pengajuanHapus.findFirst({
+    where: {
+      entitas: 'Barang',
+      entitasId: barangId,
+      status: 'MENUNGGU',
+    },
+    select: { id: true },
+  });
+  if (pendingDeletion) {
+    throw new HttpError(409, BARANG_MENUNGGU_HAPUS_MESSAGE);
+  }
+}
+
 async function barangMasuk(request, response) {
   const parsed = barangMasukSchema.safeParse(request.body);
   if (!parsed.success) {
-    return response.status(400).json({ pesan: 'Data barang masuk tidak valid.' });
+    return response.status(400).json({
+      pesan: validationMessage(parsed.error, 'Data barang masuk tidak valid.'),
+    });
+  }
+
+  const incomingDate = parseDate(parsed.data.tanggal);
+  if (incomingDate > endOfTodayInJakarta()) {
+    return response.status(400).json({ pesan: TANGGAL_MASA_DEPAN_MESSAGE });
   }
 
   const prisma = request.app.locals.prisma;
@@ -91,18 +151,51 @@ async function barangMasuk(request, response) {
         where: { id: parsed.data.barangId },
         select: {
           id: true,
+          aktif: true,
           stok: true,
           hargaModal: true,
         },
       });
       if (!before) throw new HttpError(404, 'Barang tidak ditemukan.');
+      if (!before.aktif) throw new HttpError(409, BARANG_NONAKTIF_MESSAGE);
+      await assertNoPendingDeletion(tx, before.id);
+
+      const latestMasuk = await tx.barangMasuk.findFirst({
+        where: { barangId: before.id },
+        orderBy: [{ tanggal: 'desc' }, { dibuatPada: 'desc' }],
+        select: { tanggal: true },
+      });
+      const shouldUpdateHargaModal = !latestMasuk || incomingDate >= latestMasuk.tanggal;
+
+      const incremented = await tx.barang.updateMany({
+        where: {
+          id: before.id,
+          aktif: true,
+        },
+        data: {
+          stok: { increment: parsed.data.jumlah },
+          ...(shouldUpdateHargaModal ? { hargaModal: parsed.data.hargaModal } : {}),
+        },
+      });
+      if (incremented.count === 0) {
+        const current = await tx.barang.findUnique({
+          where: { id: before.id },
+          select: { aktif: true },
+        });
+        if (!current) throw new HttpError(404, 'Barang tidak ditemukan.');
+        throw new HttpError(409, BARANG_NONAKTIF_MESSAGE);
+      }
+
+      const updated = await tx.barang.findUnique({
+        where: { id: before.id },
+      });
 
       const created = await tx.barangMasuk.create({
         data: {
           supplierId: parsed.data.supplierId,
           barangId: parsed.data.barangId,
           dicatatOlehId: request.user.id,
-          tanggal: parseDate(parsed.data.tanggal),
+          tanggal: incomingDate,
           noFakturSupplier: parsed.data.noFakturSupplier,
           jumlah: parsed.data.jumlah,
           hargaModal: parsed.data.hargaModal,
@@ -114,19 +207,11 @@ async function barangMasuk(request, response) {
         },
       });
 
-      const updated = await tx.barang.update({
-        where: { id: before.id },
-        data: {
-          stok: { increment: parsed.data.jumlah },
-          hargaModal: parsed.data.hargaModal,
-        },
-      });
-
       const movement = await tx.pergerakanStok.create({
         data: {
           barangId: before.id,
           penggunaId: request.user.id,
-          tanggal: parseDate(parsed.data.tanggal),
+          tanggal: incomingDate,
           jumlah: parsed.data.jumlah,
           alasan: 'BARANG_MASUK',
           referensiTipe: 'BARANG_MASUK',
@@ -161,7 +246,9 @@ async function barangMasuk(request, response) {
 async function barangKeluar(request, response) {
   const parsed = barangKeluarSchema.safeParse(request.body);
   if (!parsed.success) {
-    return response.status(400).json({ pesan: 'Data barang keluar tidak valid.' });
+    return response.status(400).json({
+      pesan: validationMessage(parsed.error, 'Data barang keluar tidak valid.'),
+    });
   }
 
   const prisma = request.app.locals.prisma;
@@ -169,28 +256,63 @@ async function barangKeluar(request, response) {
     const result = await prisma.$transaction(async (tx) => {
       const before = await tx.barang.findUnique({
         where: { id: parsed.data.barangId },
-        select: { id: true, seri: true, stok: true, hargaModal: true },
+        select: { id: true, seri: true, aktif: true, stok: true, hargaModal: true },
       });
       if (!before) throw new HttpError(404, 'Barang tidak ditemukan.');
+      if (!before.aktif) throw new HttpError(409, BARANG_NONAKTIF_MESSAGE);
+      await assertNoPendingDeletion(tx, before.id);
 
-      if (Number(before.stok) < parsed.data.jumlah) {
-        throw new HttpError(409, 'Stok barang tidak mencukupi.');
+      const decremented = await tx.barang.updateMany({
+        where: {
+          id: before.id,
+          aktif: true,
+          stok: { gte: parsed.data.jumlah },
+        },
+        data: { stok: { decrement: parsed.data.jumlah } },
+      });
+      if (decremented.count === 0) {
+        const current = await tx.barang.findUnique({
+          where: { id: before.id },
+          select: { aktif: true, stok: true },
+        });
+        if (!current) throw new HttpError(404, 'Barang tidak ditemukan.');
+        if (!current.aktif) throw new HttpError(409, BARANG_NONAKTIF_MESSAGE);
+        throw new HttpError(
+          409,
+          `Stok barang tidak mencukupi. Sisa stok: ${String(current.stok)}.`,
+        );
       }
 
-      const updated = await tx.barang.update({
+      const updated = await tx.barang.findUnique({
         where: { id: before.id },
-        data: { stok: { decrement: parsed.data.jumlah } },
+      });
+
+      const outgoingDate = parseDate(parsed.data.tanggal);
+      const keterangan = parsed.data.keterangan || null;
+      const createdBarangKeluar = await tx.barangKeluar.create({
+        data: {
+          barangId: before.id,
+          dicatatOlehId: request.user.id,
+          tanggal: outgoingDate,
+          jumlah: parsed.data.jumlah,
+          alasan: parsed.data.alasan,
+          keterangan,
+        },
+        include: {
+          barang: { select: { id: true, seri: true } },
+          dicatatOleh: { select: { id: true, nama: true } },
+        },
       });
 
       const movement = await tx.pergerakanStok.create({
         data: {
           barangId: before.id,
           penggunaId: request.user.id,
-          tanggal: parseDate(parsed.data.tanggal),
+          tanggal: outgoingDate,
           jumlah: -parsed.data.jumlah,
           alasan: parsed.data.alasan,
           referensiTipe: 'BARANG_KELUAR',
-          referensiId: before.id,
+          referensiId: createdBarangKeluar.id,
         },
       });
 
@@ -200,10 +322,18 @@ async function barangKeluar(request, response) {
         entitas: 'Barang',
         entitasId: before.id,
         dataSebelum: { stok: before.stok },
-        dataSesudah: { stok: updated.stok, alasan: parsed.data.alasan },
+        dataSesudah: {
+          stok: updated.stok,
+          alasan: parsed.data.alasan,
+          ...(keterangan ? { keterangan } : {}),
+        },
       });
 
-      return { pergerakanStok: movement, barang: updated };
+      return {
+        barangKeluar: createdBarangKeluar,
+        pergerakanStok: movement,
+        barang: updated,
+      };
     }, { isolationLevel: 'Serializable' });
 
     return response.status(201).json(result);

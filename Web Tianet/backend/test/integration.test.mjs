@@ -51,7 +51,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await prisma.$executeRawUnsafe(
-    'TRUNCATE TABLE "PengajuanHapus", "PergerakanStok", "BarangMasuk", "Barang", "Kategori", "Merek", "Lokasi", "Satuan", "Supplier", "Pelanggan", "PenggunaPeran", "LogAktivitas", "Peran", "Pengguna" RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE "PengajuanHapus", "PergerakanStok", "BarangKeluar", "BarangMasuk", "Barang", "Kategori", "Merek", "Lokasi", "Satuan", "Supplier", "Pelanggan", "PenggunaPeran", "LogAktivitas", "Peran", "Pengguna" RESTART IDENTITY CASCADE',
   );
   await prisma.peran.createMany({ data: roles });
   await prisma.pengguna.createMany({
@@ -708,5 +708,468 @@ describe('endpoint data barang dan pengajuan hapus dengan PostgreSQL nyata', () 
     expect(await prisma.logAktivitas.count({
       where: { entitas: 'Barang', entitasId: barang.id },
     })).toBe(2);
+  });
+});
+
+describe('endpoint stok dan supplier dengan PostgreSQL nyata', () => {
+  let barangAktif;
+  let barangNonaktif;
+
+  beforeEach(async () => {
+    await prisma.kategori.create({ data: { id: 'kat-stok', nama: 'Komponen Stok', aktif: true } });
+    await prisma.merek.create({ data: { id: 'mrk-stok', nama: 'Merek Stok', aktif: true } });
+    await prisma.satuan.create({ data: { id: 'sat-meter', nama: 'meter', aktif: true } });
+    await prisma.lokasi.create({ data: { id: 'lok-gudang', nama: 'Gudang Utama', aktif: true } });
+    await prisma.supplier.create({
+      data: { id: 'sup-stok', nama: 'PT Supplier Stok', kontak: '08123456789' },
+    });
+    barangAktif = await prisma.barang.create({
+      data: {
+        id: 'barang-stok-aktif',
+        kategoriId: 'kat-stok',
+        merekId: 'mrk-stok',
+        satuanId: 'sat-meter',
+        lokasiId: 'lok-gudang',
+        seri: 'Kabel LAN Cat 6',
+        kondisi: 'BARU',
+        status: 'TERSEDIA',
+        hargaModal: 5000,
+        hargaJual: 8000,
+        stok: 4,
+        aktif: true,
+      },
+    });
+    barangNonaktif = await prisma.barang.create({
+      data: {
+        id: 'barang-stok-nonaktif',
+        kategoriId: 'kat-stok',
+        merekId: 'mrk-stok',
+        satuanId: 'sat-meter',
+        lokasiId: 'lok-gudang',
+        seri: 'Kabel Lama Nonaktif',
+        kondisi: 'SECOND',
+        status: 'NONAKTIF',
+        hargaModal: 3000,
+        hargaJual: 5000,
+        stok: 10,
+        aktif: false,
+      },
+    });
+  });
+
+  it('menegakkan 401 dan 403 pada endpoint stok dan supplier', async () => {
+    expect((await request(app).post('/api/stok/barang-masuk').send({})).status).toBe(401);
+    expect((await request(app).post('/api/stok/barang-keluar').send({})).status).toBe(401);
+    expect((await request(app).get('/api/stok/pergerakan')).status).toBe(401);
+    expect((await request(app).get('/api/supplier')).status).toBe(401);
+
+    expect((await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-approver'))
+      .send({
+        supplierId: 'sup-stok',
+        barangId: barangAktif.id,
+        tanggal: '2026-12-20',
+        noFakturSupplier: 'INV-403',
+        jumlah: 1,
+        hargaModal: 5000,
+      })).status).toBe(403);
+
+    expect((await request(app)
+      .post('/api/stok/barang-keluar')
+      .set(session('user-kasir'))
+      .send({
+        barangId: barangAktif.id,
+        tanggal: '2026-12-20',
+        jumlah: 1,
+        alasan: 'RUSAK',
+      })).status).toBe(403);
+
+    expect((await request(app)
+      .get('/api/stok/pergerakan')
+      .set(session('user-teknisi'))).status).toBe(403);
+
+    expect((await request(app)
+      .get('/api/stok/pergerakan')
+      .set(session('user-approver'))).status).toBe(200);
+
+    expect((await request(app)
+      .post('/api/supplier')
+      .set(session('user-approver'))
+      .send({ nama: 'Supplier Ditolak', kontak: '0811' })).status).toBe(403);
+  });
+
+  it('mencatat barang masuk/keluar desimal 3 digit secara atomik dan menolak barang nonaktif serta >3 desimal', async () => {
+    const masukRes = await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-admin'))
+      .send({
+        supplierId: 'sup-stok',
+        barangId: barangAktif.id,
+        tanggal: '2026-12-20',
+        noFakturSupplier: 'INV-2026-001',
+        jumlah: 1.234,
+        hargaModal: 5500.25,
+      });
+    expect(masukRes.status).toBe(201);
+    expect(masukRes.body.barang.stok).toBe('5.234');
+    expect(masukRes.body.barang.hargaModal).toBe('5500.25');
+
+    const keluarRes = await request(app)
+      .post('/api/stok/barang-keluar')
+      .set(session('user-admin'))
+      .send({
+        barangId: barangAktif.id,
+        tanggal: '2026-12-21',
+        jumlah: 0.234,
+        alasan: 'DIPAKAI_INTERNAL',
+        keterangan: 'Kebutuhan crimping kabel lab',
+      });
+    expect(keluarRes.status).toBe(201);
+    expect(keluarRes.body.barang.stok).toBe('5');
+    expect(keluarRes.body.barangKeluar).toMatchObject({
+      barangId: barangAktif.id,
+      alasan: 'DIPAKAI_INTERNAL',
+      keterangan: 'Kebutuhan crimping kabel lab',
+    });
+    expect(keluarRes.body.pergerakanStok.referensiTipe).toBe('BARANG_KELUAR');
+    expect(keluarRes.body.pergerakanStok.referensiId).toBe(keluarRes.body.barangKeluar.id);
+
+    const dbKeluar = await prisma.barangKeluar.findUnique({
+      where: { id: keluarRes.body.barangKeluar.id },
+    });
+    expect(dbKeluar).not.toBeNull();
+    expect(dbKeluar.keterangan).toBe('Kebutuhan crimping kabel lab');
+
+    const tooManyDecimals = await request(app)
+      .post('/api/stok/barang-keluar')
+      .set(session('user-admin'))
+      .send({
+        barangId: barangAktif.id,
+        tanggal: '2026-12-21',
+        jumlah: 0.1234,
+        alasan: 'RUSAK',
+      });
+    expect(tooManyDecimals.status).toBe(400);
+
+    const inactiveMasuk = await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-admin'))
+      .send({
+        supplierId: 'sup-stok',
+        barangId: barangNonaktif.id,
+        tanggal: '2026-12-21',
+        noFakturSupplier: 'INV-NONAKTIF',
+        jumlah: 1,
+        hargaModal: 3000,
+      });
+    expect(inactiveMasuk.status).toBe(409);
+
+    const inactiveKeluar = await request(app)
+      .post('/api/stok/barang-keluar')
+      .set(session('user-admin'))
+      .send({
+        barangId: barangNonaktif.id,
+        tanggal: '2026-12-21',
+        jumlah: 1,
+        alasan: 'RUSAK',
+      });
+    expect(inactiveKeluar.status).toBe(409);
+
+    const insufficient = await request(app)
+      .post('/api/stok/barang-keluar')
+      .set(session('user-admin'))
+      .send({
+        barangId: barangAktif.id,
+        tanggal: '2026-12-21',
+        jumlah: 5.001,
+        alasan: 'RUSAK',
+      });
+    expect(insufficient.status).toBe(409);
+    expect(insufficient.body.pesan).toContain('Sisa stok: 5');
+
+    const dbBarang = await prisma.barang.findUnique({ where: { id: barangAktif.id } });
+    expect(String(dbBarang.stok)).toBe('5');
+  });
+
+  it('mencegah stok minus saat dua request barang keluar datang bersamaan', async () => {
+    const results = await Promise.all([
+      request(app)
+        .post('/api/stok/barang-keluar')
+        .set(session('user-admin'))
+        .send({
+          barangId: barangAktif.id,
+          tanggal: '2026-12-22',
+          jumlah: 3,
+          alasan: 'DIPAKAI_INTERNAL',
+        }),
+      request(app)
+        .post('/api/stok/barang-keluar')
+        .set(session('user-admin'))
+        .send({
+          barangId: barangAktif.id,
+          tanggal: '2026-12-22',
+          jumlah: 3,
+          alasan: 'RUSAK',
+        }),
+    ]);
+
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+
+    const dbBarang = await prisma.barang.findUnique({ where: { id: barangAktif.id } });
+    expect(String(dbBarang.stok)).toBe('1');
+    expect(await prisma.pergerakanStok.count({ where: { barangId: barangAktif.id } })).toBe(1);
+    expect(await prisma.logAktivitas.count({
+      where: { entitas: 'Barang', entitasId: barangAktif.id, aksi: 'BARANG_KELUAR' },
+    })).toBe(1);
+  });
+
+  it('menggulung balik stok barang masuk jika pencatatan log aktivitas gagal', async () => {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "LogAktivitas" ADD CONSTRAINT "integration_reject_barang_masuk_log" CHECK ("aksi" <> 'BARANG_MASUK')`,
+    );
+    try {
+      const failed = await request(app)
+        .post('/api/stok/barang-masuk')
+        .set(session('user-admin'))
+        .send({
+          supplierId: 'sup-stok',
+          barangId: barangAktif.id,
+          tanggal: '2026-12-22',
+          noFakturSupplier: 'INV-ROLLBACK',
+          jumlah: 5,
+          hargaModal: 9999,
+        });
+      expect(failed.status).toBe(500);
+
+      const dbBarang = await prisma.barang.findUnique({ where: { id: barangAktif.id } });
+      expect(String(dbBarang.stok)).toBe('4');
+      expect(String(dbBarang.hargaModal)).toBe('5000');
+      expect(await prisma.barangMasuk.count()).toBe(0);
+      expect(await prisma.pergerakanStok.count()).toBe(0);
+    } finally {
+      await prisma.$executeRawUnsafe(
+        'ALTER TABLE "LogAktivitas" DROP CONSTRAINT "integration_reject_barang_masuk_log"',
+      );
+    }
+  });
+
+  it('menjalankan CRUD supplier dengan validasi duplikat bersamaan dan log aktivitas', async () => {
+    const createResults = await Promise.all([
+      request(app)
+        .post('/api/supplier')
+        .set(session('user-admin'))
+        .send({ nama: 'CV Mitra Baru', kontak: '081200001111' }),
+      request(app)
+        .post('/api/supplier')
+        .set(session('user-admin'))
+        .send({ nama: 'cv mitra baru', kontak: '081299998888' }),
+    ]);
+
+    expect(createResults.map((r) => r.status).sort()).toEqual([201, 409]);
+    const createdSupplier = createResults.find((r) => r.status === 201).body.supplier;
+
+    const listRes = await request(app)
+      .get('/api/supplier?search=mitra')
+      .set(session('user-approver'));
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.supplier.map((s) => s.id)).toEqual([createdSupplier.id]);
+
+    const detailRes = await request(app)
+      .get(`/api/supplier/${createdSupplier.id}`)
+      .set(session('user-admin'));
+    expect(detailRes.status).toBe(200);
+    expect(detailRes.body.supplier.nama).toBe('CV Mitra Baru');
+
+    const updateRes = await request(app)
+      .patch(`/api/supplier/${createdSupplier.id}`)
+      .set(session('user-admin'))
+      .send({ nama: 'CV Mitra Sejahtera', kontak: '' });
+    expect(updateRes.status).toBe(200);
+    expect(updateRes.body.supplier).toMatchObject({
+      nama: 'CV Mitra Sejahtera',
+      kontak: '',
+    });
+
+    const duplicateUpdate = await request(app)
+      .patch(`/api/supplier/${createdSupplier.id}`)
+      .set(session('user-admin'))
+      .send({ nama: 'pt supplier stok' });
+    expect(duplicateUpdate.status).toBe(409);
+
+    const logs = await prisma.logAktivitas.findMany({
+      where: { entitas: 'Supplier', entitasId: createdSupplier.id },
+      orderBy: { waktu: 'asc' },
+    });
+    expect(logs.map((l) => l.aksi)).toEqual(['TAMBAH_SUPPLIER', 'UBAH_SUPPLIER']);
+  });
+
+  it('menerima alasan GARANSI, menolak faktur duplikat per supplier, dan menolak tanggal masa depan WIB', async () => {
+    await prisma.supplier.create({
+      data: { id: 'sup-stok-2', nama: 'PT Supplier Kedua', kontak: '0899' },
+    });
+
+    const garansiRes = await request(app)
+      .post('/api/stok/barang-keluar')
+      .set(session('user-admin'))
+      .send({
+        barangId: barangAktif.id,
+        tanggal: '2026-12-22',
+        jumlah: 1,
+        alasan: 'GARANSI',
+        keterangan: 'Penggantian unit rusak garansi',
+      });
+    expect(garansiRes.status).toBe(201);
+    expect(garansiRes.body.barangKeluar.alasan).toBe('GARANSI');
+    expect(garansiRes.body.pergerakanStok.referensiId).toBe(garansiRes.body.barangKeluar.id);
+
+    const firstInvoice = await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-admin'))
+      .send({
+        supplierId: 'sup-stok',
+        barangId: barangAktif.id,
+        tanggal: '2026-12-20',
+        noFakturSupplier: 'INV-UNIK-001',
+        jumlah: 2,
+        hargaModal: 6000,
+      });
+    expect(firstInvoice.status).toBe(201);
+
+    const duplicateSameSupplier = await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-admin'))
+      .send({
+        supplierId: 'sup-stok',
+        barangId: barangAktif.id,
+        tanggal: '2026-12-21',
+        noFakturSupplier: 'INV-UNIK-001',
+        jumlah: 1,
+        hargaModal: 6500,
+      });
+    expect(duplicateSameSupplier.status).toBe(409);
+
+    const sameNumberOtherSupplier = await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-admin'))
+      .send({
+        supplierId: 'sup-stok-2',
+        barangId: barangAktif.id,
+        tanggal: '2026-12-21',
+        noFakturSupplier: 'INV-UNIK-001',
+        jumlah: 1,
+        hargaModal: 7000,
+      });
+    expect(sameNumberOtherSupplier.status).toBe(201);
+
+    const todayWib = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    const tomorrow = new Date(`${todayWib}T00:00:00.000Z`);
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+
+    const futureRes = await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-admin'))
+      .send({
+        supplierId: 'sup-stok',
+        barangId: barangAktif.id,
+        tanggal: tomorrow.toISOString().slice(0, 10),
+        noFakturSupplier: 'INV-FUTURE',
+        jumlah: 1,
+        hargaModal: 6500,
+      });
+    expect(futureRes.status).toBe(400);
+  });
+
+  it('menjaga hargaModal terbaru saat faktur bertanggal lama masuk', async () => {
+    const newer = await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-admin'))
+      .send({
+        supplierId: 'sup-stok',
+        barangId: barangAktif.id,
+        tanggal: '2026-12-20',
+        noFakturSupplier: 'INV-BARU',
+        jumlah: 2,
+        hargaModal: 9000,
+      });
+    expect(newer.status).toBe(201);
+    expect(newer.body.barang.hargaModal).toBe('9000');
+
+    const older = await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-admin'))
+      .send({
+        supplierId: 'sup-stok',
+        barangId: barangAktif.id,
+        tanggal: '2026-12-10',
+        noFakturSupplier: 'INV-LAMA',
+        jumlah: 3,
+        hargaModal: 4000,
+      });
+    expect(older.status).toBe(201);
+    expect(older.body.barang.stok).toBe('9');
+    expect(older.body.barang.hargaModal).toBe('9000');
+    expect(older.body.barangMasuk.hargaModal).toBe('4000');
+  });
+
+  it('memblokir transaksi stok untuk barang dengan pengajuan hapus MENUNGGU dan menyembunyikan hargaModal multi-role TEKNISI', async () => {
+    await prisma.penggunaPeran.create({
+      data: { penggunaId: 'user-admin', peranId: 'role-teknisi' },
+    });
+
+    const masukMultiRole = await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-admin'))
+      .send({
+        supplierId: 'sup-stok',
+        barangId: barangAktif.id,
+        tanggal: '2026-12-20',
+        noFakturSupplier: 'INV-MULTI-ROLE',
+        jumlah: 1,
+        hargaModal: 7500,
+      });
+    expect(masukMultiRole.status).toBe(201);
+    expect(masukMultiRole.body.barang).not.toHaveProperty('hargaModal');
+    expect(masukMultiRole.body.barangMasuk).not.toHaveProperty('hargaModal');
+
+    await prisma.pengajuanHapus.create({
+      data: {
+        pengajuId: 'user-admin',
+        entitas: 'Barang',
+        entitasId: barangAktif.id,
+        dataDihapus: { id: barangAktif.id, seri: barangAktif.seri },
+        alasan: 'Akan dihapus',
+        status: 'MENUNGGU',
+      },
+    });
+
+    const blockedMasuk = await request(app)
+      .post('/api/stok/barang-masuk')
+      .set(session('user-admin'))
+      .send({
+        supplierId: 'sup-stok',
+        barangId: barangAktif.id,
+        tanggal: '2026-12-21',
+        noFakturSupplier: 'INV-BLOCKED',
+        jumlah: 1,
+        hargaModal: 8000,
+      });
+    expect(blockedMasuk.status).toBe(409);
+
+    const blockedKeluar = await request(app)
+      .post('/api/stok/barang-keluar')
+      .set(session('user-admin'))
+      .send({
+        barangId: barangAktif.id,
+        tanggal: '2026-12-21',
+        jumlah: 1,
+        alasan: 'RUSAK',
+      });
+    expect(blockedKeluar.status).toBe(409);
   });
 });

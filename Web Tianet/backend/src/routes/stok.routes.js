@@ -1,5 +1,5 @@
 const express = require('express');
-const { authenticate } = require('../middleware/auth.middleware');
+const { authenticate, requireRole } = require('../middleware/auth.middleware');
 const {
   barangMasuk,
   barangKeluar,
@@ -9,8 +9,8 @@ const {
 const router = express.Router();
 
 router.use(authenticate);
-router.post('/barang-masuk', barangMasuk);
-router.post('/barang-keluar', barangKeluar);
-router.get('/pergerakan', riwayatPergerakanStok);
+router.post('/barang-masuk', requireRole('ADMIN'), barangMasuk);
+router.post('/barang-keluar', requireRole('ADMIN'), barangKeluar);
+router.get('/pergerakan', requireRole('ADMIN', 'APPROVER'), riwayatPergerakanStok);
 
 module.exports = router;
