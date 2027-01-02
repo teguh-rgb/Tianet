@@ -51,7 +51,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await prisma.$executeRawUnsafe(
-    'TRUNCATE TABLE "PengajuanHapus", "PergerakanStok", "BarangKeluar", "BarangMasuk", "Barang", "Kategori", "Merek", "Lokasi", "Satuan", "Supplier", "Pelanggan", "PenggunaPeran", "LogAktivitas", "Peran", "Pengguna" RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE "RiwayatStatusServis", "Servis", "PengajuanHapus", "PergerakanStok", "BarangKeluar", "BarangMasuk", "Barang", "Kategori", "Merek", "Lokasi", "Satuan", "Supplier", "Pelanggan", "PenggunaPeran", "LogAktivitas", "Peran", "Pengguna" RESTART IDENTITY CASCADE',
   );
   await prisma.peran.createMany({ data: roles });
   await prisma.pengguna.createMany({
@@ -1171,5 +1171,201 @@ describe('endpoint stok dan supplier dengan PostgreSQL nyata', () => {
         alasan: 'RUSAK',
       });
     expect(blockedKeluar.status).toBe(409);
+  });
+});
+
+describe('endpoint pelanggan dan penerimaan unit servis dengan PostgreSQL nyata', () => {
+  it('menjalankan CRUD pelanggan, normalisasi & duplikat noWa bersamaan, soft-delete, dan log aktivitas', async () => {
+    const createResults = await Promise.all([
+      request(app)
+        .post('/api/pelanggan')
+        .set(session('user-kasir'))
+        .send({ nama: 'Budi Santoso', noWa: '+62 812-3456-7890', alamat: 'Jl. Dago 1' }),
+      request(app)
+        .post('/api/pelanggan')
+        .set(session('user-admin'))
+        .send({ nama: 'Budi Duplikat', noWa: '081234567890', alamat: 'Jl. Dago 2' }),
+    ]);
+
+    expect(createResults.map((r) => r.status).sort()).toEqual([201, 409]);
+    const pelanggan = createResults.find((r) => r.status === 201).body.pelanggan;
+    expect(pelanggan.noWa).toBe('081234567890');
+    expect(pelanggan.aktif).toBe(true);
+
+    const listRes = await request(app)
+      .get('/api/pelanggan?search=Dago&page=1&limit=10')
+      .set(session('user-teknisi'));
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.pelanggan.map((p) => p.id)).toEqual([pelanggan.id]);
+
+    const updateRes = await request(app)
+      .patch(`/api/pelanggan/${pelanggan.id}`)
+      .set(session('user-kasir'))
+      .send({ nama: 'Budi Santoso Updated', alamat: '' });
+    expect(updateRes.status).toBe(200);
+    expect(updateRes.body.pelanggan).toMatchObject({
+      nama: 'Budi Santoso Updated',
+      alamat: null,
+    });
+
+    const kasirDelete = await request(app)
+      .delete(`/api/pelanggan/${pelanggan.id}`)
+      .set(session('user-kasir'));
+    expect(kasirDelete.status).toBe(403);
+
+    const softDeleteRes = await request(app)
+      .delete(`/api/pelanggan/${pelanggan.id}`)
+      .set(session('user-admin'));
+    expect(softDeleteRes.status).toBe(200);
+    expect(softDeleteRes.body.tindakanPelanggan).toBe('SOFT_DELETE');
+    expect(softDeleteRes.body.pelanggan.aktif).toBe(false);
+
+    const dbPelanggan = await prisma.pelanggan.findUnique({ where: { id: pelanggan.id } });
+    expect(dbPelanggan).not.toBeNull();
+    expect(dbPelanggan.aktif).toBe(false);
+
+    const logRes = await request(app)
+      .get(`/api/pelanggan/${pelanggan.id}/log`)
+      .set(session('user-approver'));
+    expect(logRes.status).toBe(200);
+    expect(logRes.body.log.map((l) => l.aksi)).toEqual([
+      'NONAKTIFKAN_PELANGGAN',
+      'UBAH_PELANGGAN',
+      'TAMBAH_PELANGGAN',
+    ]);
+  });
+
+  it('mencatat penerimaan servis konkuren dengan ID unit unik berurutan, tanda terima, Restrict, dan log aktivitas', async () => {
+    const pelanggan = await prisma.pelanggan.create({
+      data: {
+        nama: 'Rani Kusuma',
+        noWa: '081377778888',
+        alamat: 'Jl. Setiabudi 45',
+        aktif: true,
+      },
+    });
+    const nonaktif = await prisma.pelanggan.create({
+      data: {
+        nama: 'Akun Nonaktif',
+        noWa: '081300009999',
+        aktif: false,
+      },
+    });
+
+    const rejectInactive = await request(app)
+      .post('/api/servis')
+      .set(session('user-admin'))
+      .send({
+        pelangganId: nonaktif.id,
+        jenisUnit: 'Laptop',
+        merekModel: 'Acer Swift',
+        keluhan: 'Baterai drop',
+        tanggalMasuk: '2027-01-02',
+      });
+    expect(rejectInactive.status).toBe(409);
+
+    const concurrent = await Promise.all([
+      request(app)
+        .post('/api/servis')
+        .set(session('user-admin'))
+        .send({
+          pelangganId: pelanggan.id,
+          jenisUnit: 'Laptop',
+          merekModel: 'ASUS Zenbook 14',
+          spesifikasi: 'i7 16GB 1TB',
+          kelengkapan: 'Charger',
+          keluhan: 'Tidak bisa charging',
+          hargaAwal: 350000.25,
+          biayaAdmin: 25000,
+          tanggalMasuk: '2027-01-02',
+        }),
+      request(app)
+        .post('/api/servis')
+        .set(session('user-admin'))
+        .send({
+          pelangganId: pelanggan.id,
+          jenisUnit: 'PC',
+          merekModel: 'Rakitan Ryzen 5',
+          kelengkapan: 'Kabel power',
+          keluhan: 'No display',
+          tanggalMasuk: '2027-01-02',
+        }),
+    ]);
+
+    expect(concurrent.map((r) => r.status)).toEqual([201, 201]);
+    const idUnits = concurrent.map((r) => r.body.servis.idUnit).sort();
+    expect(idUnits).toEqual(['SRV-20270102-0001', 'SRV-20270102-0002']);
+
+    const first = concurrent.find((r) => r.body.servis.jenisUnit === 'Laptop').body;
+    expect(first.servis.hargaAwal).toBe('350000.25');
+    expect(first.servis.biayaAdmin).toBe('25000');
+    expect(first.tandaTerima).toMatchObject({
+      nomorTandaTerima: `TT-${first.servis.idUnit}`,
+      idUnit: first.servis.idUnit,
+      statusAwal: 'DITERIMA',
+      keluhanAwal: 'Tidak bisa charging',
+      kelengkapan: 'Charger',
+      pelanggan: { id: pelanggan.id, nama: 'Rani Kusuma', noWa: '081377778888' },
+      petugasPenerima: { id: 'user-admin', nama: 'Admin Uji' },
+    });
+
+    const receiptRes = await request(app)
+      .get(`/api/servis/${first.servis.id}/tanda-terima`)
+      .set(session('user-kasir'));
+    expect(receiptRes.status).toBe(200);
+    expect(receiptRes.body.tandaTerima.nomorTandaTerima).toBe(`TT-${first.servis.idUnit}`);
+
+    const listRes = await request(app)
+      .get(`/api/servis?search=${first.servis.idUnit}&status=DITERIMA`)
+      .set(session('user-teknisi'));
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.servis).toHaveLength(1);
+
+    const logRes = await request(app)
+      .get(`/api/servis/${first.servis.id}/log`)
+      .set(session('user-approver'));
+    expect(logRes.status).toBe(200);
+    expect(logRes.body.log.map((l) => l.aksi)).toEqual(['TERIMA_SERVIS']);
+
+    expect(await prisma.riwayatStatusServis.count({ where: { servisId: first.servis.id } })).toBe(1);
+
+    // Pastikan constraint Restrict tetap menolak hard delete pelanggan yang sudah memiliki servis.
+    await expect(prisma.pelanggan.delete({ where: { id: pelanggan.id } })).rejects.toThrow();
+
+    // Soft-delete pelanggan tetap berhasil dan riwayat servis tetap utuh.
+    const softDel = await request(app)
+      .delete(`/api/pelanggan/${pelanggan.id}`)
+      .set(session('user-admin'));
+    expect(softDel.status).toBe(200);
+    expect(await prisma.servis.count({ where: { pelangganId: pelanggan.id } })).toBe(2);
+  });
+
+  it('menggulung balik penerimaan servis dan riwayat status jika log aktivitas gagal', async () => {
+    const pelanggan = await prisma.pelanggan.create({
+      data: { nama: 'Pelanggan Rollback', noWa: '081455556666', aktif: true },
+    });
+
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "LogAktivitas" ADD CONSTRAINT "integration_reject_terima_servis_log" CHECK ("aksi" <> 'TERIMA_SERVIS')`,
+    );
+    try {
+      const failed = await request(app)
+        .post('/api/servis')
+        .set(session('user-admin'))
+        .send({
+          pelangganId: pelanggan.id,
+          jenisUnit: 'Laptop',
+          merekModel: 'Dell XPS',
+          keluhan: 'Layar mati',
+          tanggalMasuk: '2027-01-02',
+        });
+      expect(failed.status).toBe(500);
+      expect(await prisma.servis.count()).toBe(0);
+      expect(await prisma.riwayatStatusServis.count()).toBe(0);
+    } finally {
+      await prisma.$executeRawUnsafe(
+        'ALTER TABLE "LogAktivitas" DROP CONSTRAINT "integration_reject_terima_servis_log"',
+      );
+    }
   });
 });

@@ -29,6 +29,18 @@ enum StatusPengajuan {
   DITOLAK
 }
 
+enum StatusServis {
+  DITERIMA
+  DIAGNOSIS
+  MENUNGGU_PERSETUJUAN
+  MENUNGGU_SPAREPART
+  DIKERJAKAN
+  QC
+  SIAP_DIAMBIL
+  DIAMBIL
+  BATAL
+}
+
 model Pengguna {
   id            String   @id @default(cuid())
   nama          String
@@ -43,8 +55,11 @@ model Pengguna {
   barangMasukDicatat      BarangMasuk[]    @relation("BarangMasukDicatatOleh")
   barangKeluarDicatat     BarangKeluar[]   @relation("BarangKeluarDicatatOleh")
   pergerakanStok          PergerakanStok[]
-  pengajuanHapusDiajukan  PengajuanHapus[] @relation("PengajuanHapusPengaju")
-  pengajuanHapusDisetujui PengajuanHapus[] @relation("PengajuanHapusPenyetuju")
+  pengajuanHapusDiajukan  PengajuanHapus[]      @relation("PengajuanHapusPengaju")
+  pengajuanHapusDisetujui PengajuanHapus[]      @relation("PengajuanHapusPenyetuju")
+  servisTeknisi           Servis[]              @relation("ServisTeknisi")
+  servisDiterima          Servis[]              @relation("ServisDiterimaOleh")
+  riwayatStatusServis     RiwayatStatusServis[] @relation("RiwayatStatusServisPengguna")
 
   @@index([aktif])
 }
@@ -77,11 +92,15 @@ model Pelanggan {
   nama       String
   noWa       String
   alamat     String?
+  aktif      Boolean  @default(true)
   dibuatPada DateTime @default(now()) @db.Timestamptz(3)
   diubahPada DateTime @updatedAt @db.Timestamptz(3)
 
+  servis Servis[]
+
   @@index([nama])
   @@index([noWa])
+  @@index([aktif])
 }
 
 model Supplier {
@@ -274,6 +293,57 @@ model PengajuanHapus {
   @@index([pengajuId])
   @@index([penyetujuId])
   @@index([entitas, entitasId])
+  @@index([status])
+  @@index([waktu])
+}
+
+model Servis {
+  id             String       @id @default(cuid())
+  idUnit         String       @unique
+  noFaktur       String?      @unique
+  pelangganId    String
+  teknisiId      String?
+  diterimaOlehId String
+  jenisUnit      String
+  merekModel     String
+  spesifikasi    String?
+  kelengkapan    String?
+  keluhan        String
+  diagnosis      String?
+  hargaAwal      Decimal?     @db.Decimal(15, 2)
+  hargaDeal      Decimal?     @db.Decimal(15, 2)
+  biayaAdmin     Decimal      @default(0) @db.Decimal(15, 2)
+  status         StatusServis @default(DITERIMA)
+  tanggalMasuk   DateTime     @db.Timestamptz(3)
+  dibuatPada     DateTime     @default(now()) @db.Timestamptz(3)
+  diubahPada     DateTime     @updatedAt @db.Timestamptz(3)
+
+  pelanggan     Pelanggan             @relation(fields: [pelangganId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  teknisi       Pengguna?             @relation("ServisTeknisi", fields: [teknisiId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  diterimaOleh  Pengguna              @relation("ServisDiterimaOleh", fields: [diterimaOlehId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  riwayatStatus RiwayatStatusServis[]
+
+  @@index([pelangganId])
+  @@index([teknisiId])
+  @@index([diterimaOlehId])
+  @@index([status])
+  @@index([tanggalMasuk])
+}
+
+model RiwayatStatusServis {
+  id         String       @id @default(cuid())
+  servisId   String
+  penggunaId String
+  status     StatusServis
+  waktu      DateTime     @default(now()) @db.Timestamptz(3)
+  dibuatPada DateTime     @default(now()) @db.Timestamptz(3)
+  diubahPada DateTime     @updatedAt @db.Timestamptz(3)
+
+  servis   Servis   @relation(fields: [servisId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  pengguna Pengguna @relation("RiwayatStatusServisPengguna", fields: [penggunaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([servisId])
+  @@index([penggunaId])
   @@index([status])
   @@index([waktu])
 }
